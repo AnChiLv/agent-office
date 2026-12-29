@@ -1,0 +1,90 @@
+#!/usr/bin/env bash
+# Self-contained launcher for a long-running, per-user loopback service.
+set -euo pipefail
+umask 077
+root=$(cd -- "$(dirname -- "$(realpath -- "$0")")" && pwd)
+cd -- "$root"
+unit=agent-office.service
+port=8787
+address="http://127.0.0.1:$port"
+python_bin=$(command -v python3)
+show_address() {
+  printf '%s\n' "Agent Office  $address/" "远程电脑请在 Antigravity 的「端口」里转发 $port。"
+}
+probe_office() {
+  "$python_bin" - "$address/" <<'PY'
+import sys
+from urllib.request import build_opener, ProxyHandler
+import time
+opener = build_opener(ProxyHandler({}))
+for _ in range(36):
+    try:
+        with opener.open(sys.argv[1], timeout=1) as response:
+            if 'AgentOffice' in response.headers.get('Server', '') and b'Agent Office' in response.read(1024):
+                sys.exit(0)
+    except OSError:
+        pass
+    time.sleep(.12)
+sys.exit(1)
+PY
+}
+office_active() {
+  local state
+  state=$(systemctl --user is-active "$unit" 2>/dev/null || true)
+  [[ "$state" == active || "$state" == activating ]]
+}
+stop_office() {
+  if office_active; then
+    systemctl --user stop "$unit" || true
+    if office_active; then
+      echo '未能停止 Agent Office，请检查用户服务。' >&2
+      exit 1
+    fi
+  fi
+}
+start_office() {
+  if ! office_active; then
+    if ! command -v systemd-run >/dev/null || ! systemctl --user show-environment >/dev/null 2>&1; then
+      echo "没有可用的 systemd 用户会话，改为前台运行，按 Ctrl+C 停止。"
+      exec "$python_bin" -m server.app
+    fi
+    # No permanent startup hooks. Stop the process with ./office stop.
+    # The login shell and systemd user manager can have different networks.
+    # Copy only proxy endpoints without credentials to this process.
+    local name value
+    local -a network=()
+    for name in HTTP_PROXY HTTPS_PROXY ALL_PROXY NO_PROXY http_proxy https_proxy all_proxy no_proxy; do
+      value=${!name:-}
+      if [[ -n $value && $value != *@* && $value != *\?* && $value != *$'\n'* ]]; then
+        network+=("--setenv=$name=$value")
+      fi
+    done
+    systemd-run --user --quiet --collect --unit="$unit" "${network[@]}" \
+      --working-directory="$root" --description="Local Codex and Gemini Office" \
+      --property=UMask=0077 --property=NoNewPrivileges=yes \
+      --property=Restart=on-failure --property=RestartSec=4 \
+      "$python_bin" -m server.app --port "$port"
+  fi
+  if ! probe_office; then
+    echo "网页未能启动。请检查端口 $port 或使用 journalctl --user -u $unit -n 10。" >&2
+    exit 1
+  fi
+  show_address
+}
+case "${1:-start}" in
+  start) start_office ;;
+  stop)
+    stop_office
+    echo 'Agent Office 已停止。' ;;
+  restart)
+    stop_office
+    start_office ;;
+  status)
+    if office_active && probe_office; then show_address
+    else echo "服务未运行，执行 $root/office start 即可启动。"; exit 1; fi ;;
+  key) exec "$python_bin" -m server.app --key ;;
+  workspace) shift; exec "$python_bin" -m server.workspaces "$@" ;;
+  ide) exec "$python_bin" -m server.app --bind-ide ;;
+  serve) shift; exec "$python_bin" -m server.app "$@" ;;
+  *) echo "用法：$root/office [start|status|restart|stop|key|ide|serve|workspace]" >&2; exit 2 ;;
+esac

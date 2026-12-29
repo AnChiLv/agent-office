@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="color-scheme" content="light">
+  <meta name="theme-color" content="#f8f9f6">
+  <title>Agent Office · 项目办公室</title>
+  <link rel="icon" type="image/svg+xml" href="/office.svg">
+  <link rel="preload" href="/fonts/dm-sans.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/office.css">
+  <link rel="stylesheet" href="/studio.css">
+  <link rel="stylesheet" href="/voice.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="wrap topline">
+      <a class="brand" href="#office" aria-label="Agent Office 主页"><img src="/office.svg" width="38" height="38" alt="">Agent Office</a>
+      <nav id="nav" aria-label="页面">
+        <a href="#office" data-page="office"><svg class="ico"><use href="/icons.svg#house"></use></svg>办公室</a>
+        <a href="#tasks" data-page="tasks"><svg class="ico"><use href="/icons.svg#list-checks"></use></svg>全部任务</a>
+        <a href="#usage" data-page="usage"><svg class="ico"><use href="/icons.svg#chart-column"></use></svg>用量统计</a>
+      </nav>
+      <div class="top-actions">
+        <button type="button" id="recentWeb" class="iconBtn" title="最近网页任务" aria-label="最近网页任务" hidden><svg class="ico"><use href="/icons.svg#history"></use></svg><b hidden></b></button>
+        <button type="button" id="newTask" data-compose="" class="btn primary" hidden><svg class="ico"><use href="/icons.svg#plus"></use></svg>新任务</button>
+        <span id="sync" class="sync"><i></i><span id="syncText">读取中</span></span>
+        <button class="iconBtn" id="refresh" title="立即刷新" aria-label="立即刷新"><svg class="ico"><use href="/icons.svg#refresh-cw"></use></svg></button>
+        <span class="sep"></span>
+        <button class="iconBtn" id="settings" title="显示与数据设置" aria-label="显示与数据设置"><svg class="ico"><use href="/icons.svg#settings"></use></svg></button>
+      </div>
+    </div>
+  </header>
+  <main class="wrap" id="main">
+    <div id="notice" role="status" hidden></div>
+    <section id="loading" class="empty panel"><img src="/office.svg" alt="" width="50" height="50"><p>正在整理本地任务…</p></section>
+    <section id="overview" aria-labelledby="officeTitle" hidden>
+      <h1 id="officeTitle" class="sr-only">像素办公室</h1>
+      <div class="panorama" id="panorama">
+        <div class="skybar">
+          <div class="room-modes" id="roomModes" role="group" aria-label="选择房间"></div>
+          <div class="scene-tools">
+            <button class="iconBtn" id="findToggle" aria-label="搜索办公室" aria-expanded="false" aria-controls="officeFind"><svg class="ico"><use href="/icons.svg#search"></use></svg></button>
+            <label class="search" id="officeFind">
+              <svg class="ico"><use href="/icons.svg#search"></use></svg>
+              <input type="search" id="roomQuery" aria-label="查找项目、任务或子代理" placeholder="查找项目、任务或子代理" autocomplete="off" maxlength="200">
+              <kbd>/</kbd>
+            </label>
+            <span class="sep"></span>
+            <button type="button" id="daylight" class="iconBtn" aria-label="切换到夜景"></button>
+            <button type="button" id="freeze" class="iconBtn" aria-label="暂停动画"></button>
+            <button type="button" id="bigScene" class="iconBtn" aria-label="专注看办公室"></button>
+          </div>
+        </div>
+        <div class="scene" id="scene"></div>
+        <div class="scene-bar">
+          <div class="legend" id="legend"></div>
+          <div class="floor-nav">
+            <button type="button" id="prevFloor" class="iconBtn" aria-label="上一组房间" title="上一组房间"><svg class="ico"><use href="/icons.svg#chevron-left"></use></svg></button>
+            <button id="floorNumber" type="button" aria-expanded="false" aria-controls="floorMenu" title="选择房间"></button>
+            <button type="button" id="nextFloor" class="iconBtn" aria-label="下一组房间" title="下一组房间"><svg class="ico"><use href="/icons.svg#chevron-right"></use></svg></button>
+            <button type="button" id="allFloors" class="iconBtn" aria-pressed="false" aria-label="展开全楼" title="展开全楼"><svg class="ico"><use href="/icons.svg#layers"></use></svg></button>
+            <div class="popover" id="floorMenu" hidden></div>
+          </div>
+        </div>
+      </div>
+      <aside id="sideDeck" class="panel" aria-label="任务动态与项目成员">
+        <div id="deckHead"></div>
+        <div id="deckBody"></div>
+        <div id="deckFoot"></div>
+      </aside>
+    </section>
+    <section id="tasks" aria-labelledby="tasksTitle" hidden>
+      <div class="section-head">
+        <div class="heading"><h1 id="tasksTitle">任务动态</h1><span class="count" id="taskCount"></span><small id="scope"></small></div>
+        <div class="filters">
+          <label class="search">
+            <svg class="ico"><use href="/icons.svg#search"></use></svg>
+            <input type="search" id="search" aria-label="搜索任务、项目或结果" placeholder="搜索任务、项目或结果" autocomplete="off" maxlength="200">
+            <kbd>/</kbd>
+          </label>
+          <label class="filter">
+            <svg class="ico"><use href="/icons.svg#folder"></use></svg>
+            <span id="projectText">全部项目</span><svg class="ico down"><use href="/icons.svg#chevron-down"></use></svg>
+            <select id="project" aria-label="按项目筛选"></select>
+          </label>
+          <label class="filter">
+            <svg class="ico"><use href="/icons.svg#list-filter"></use></svg>
+            <span id="statusText">全部状态</span><svg class="ico down"><use href="/icons.svg#chevron-down"></use></svg>
+            <select id="status" aria-label="按状态筛选"></select>
+          </label>
+          <div class="more-wrap">
+            <button id="more" type="button" class="iconBtn border" aria-label="更多筛选和排序" aria-expanded="false" title="更多筛选和排序">
+              <svg class="ico"><use href="/icons.svg#sliders-horizontal"></use></svg>
+            </button>
+            <div class="popover menu settings" id="moreMenu" hidden></div>
+          </div>
+        </div>
+      </div>
+      <div id="taskLegend" class="task-legend legend" hidden></div>
+      <div id="selectedFilters" class="selected" hidden></div>
+      <div class="panel tasks-panel">
+        <div id="table"></div>
+        <div class="pagination" id="pagination"></div>
+      </div>
+    </section>
+    <section id="usage" hidden></section>
+    <footer id="footer" hidden></footer>
+  </main>
+  <div id="hovercard" class="hovercard" role="tooltip" hidden></div>
+  <div id="toast" class="toast" role="status" hidden></div>
+  <dialog id="officePocket" aria-label="房间成员与任务动态"></dialog>
+  <dialog id="drawer" aria-labelledby="drawerTitle"><div id="drawerContent"></div></dialog>
+  <dialog id="modal" aria-labelledby="modalTitle"><div id="modalContent"></div></dialog>
+  <dialog id="studio" aria-labelledby="studioTitle">
+    <div class="studio-shell">
+      <div class="studio-head">
+        <span id="studioFace" aria-hidden="true"></span>
+        <div class="studio-heading">
+          <h2 id="studioTitle">新建任务</h2>
+          <div id="studioContext"></div>
+        </div>
+        <div class="studio-tools">
+          <button id="studioRecords" type="button" class="iconBtn" title="最近网页任务" aria-label="最近网页任务"><svg class="ico"><use href="/icons.svg#history"></use></svg></button>
+          <button id="studioSave" type="button" class="iconBtn" title="导出完整对话文本" aria-label="导出完整对话文本"><svg class="ico"><use href="/icons.svg#download"></use></svg></button>
+          <button id="studioNew" type="button" class="iconBtn" title="新建独立任务" aria-label="新建独立任务"><svg class="ico"><use href="/icons.svg#square-pen"></use></svg></button>
+          <button id="studioClose" type="button" class="iconBtn" title="关闭窗口" aria-label="关闭窗口"><svg class="ico"><use href="/icons.svg#x"></use></svg></button>
+        </div>
+      </div>
+      <div id="studioLog" tabindex="0" role="region" aria-label="对话记录" hidden>
+        <div id="studioJobs" hidden></div>
+        <button class="studio-more" id="earlier" type="button" hidden>查看更早的对话</button>
+        <p id="historyNote" class="studio-note" hidden></p>
+        <div id="olderText"></div>
+        <div id="liveText"></div>
+      </div>
+      <div id="studioRunLine" hidden>
+        <span role="status" id="runState"></span>
+        <button type="button" class="subtle-link" id="runHistory" hidden>查看整段对话</button>
+        <button type="button" id="stopWeb" hidden>停止本轮</button>
+      </div>
+      <div id="studioError" role="alert" hidden></div>
+      <div id="studioLock" class="studio-note" hidden></div>
+      <form id="composer" autocomplete="off" hidden>
+        <div id="startAt">
+          <div class="studio-roles" role="group" aria-label="选择角色">
+            <button type="button" data-engine="codex"></button>
+            <button type="button" data-engine="gemini"></button>
+          </div>
+          <label class="project-select"><svg class="ico"><use href="/icons.svg#folder"></use></svg>
+            <select aria-label="工作项目" id="runProject"></select>
+          </label>
+        </div>
+        <div class="studio-path" id="runPath"></div>
+        <div class="compose-box">
+          <textarea id="runPrompt" rows="4" maxlength="32000" placeholder="输入任务内容，也可以点麦克风听写…" aria-label="任务内容" spellcheck="false"></textarea>
+          <div class="compose-meta">
+            <button type="button" id="speak" class="iconBtn" title="语音输入" aria-label="语音输入"><svg class="ico"><use href="/icons.svg#mic"></use></svg></button>
+            <span id="voiceLabel">普通话听写</span>
+            <span id="promptSize"></span>
+          </div>
+        </div>
+        <div id="voiceNote" hidden></div>
+        <div id="runControls">
+          <label>模型<select id="runModel"></select></label>
+          <label>速度<select id="runSpeed"></select></label>
+          <label>推理强度 <small>Effort</small><select id="runEffort"></select></label>
+          <label>项目权限<select id="runAccess"></select></label>
+        </div>
+        <div id="engineWarning" hidden>
+          <span></span>
+          <button class="subtle-link" id="copyLogin" type="button" hidden>复制登录命令</button>
+          <button class="subtle-link" id="checkEngine" type="button">重新检测</button>
+        </div>
+        <div class="compose-foot">
+          <span id="runHint"></span>
+          <button type="submit" id="submitPrompt" class="btn primary"><svg class="ico"><use href="/icons.svg#send"></use></svg><span>发送任务</span></button>
+        </div>
+      </form>
+    </div>
+  </dialog>
+  <noscript>请开启 JavaScript 来查看本地办公室。</noscript>
+</body>
+</html>

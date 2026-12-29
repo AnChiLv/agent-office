@@ -1,0 +1,27 @@
+node_modules/
+__pycache__/
+*.py[cod]
+test-results/
+playwright-report/
+.local/
+.DS_Store
+/preview.png
+/agent-office.tar.gz
+/office-demo.gif
+
+# Private runtime state and local exports
+.env
+.env.*
+*.log
+*.sqlite*
+*.jsonl
+*.key
+/.codex/
+/.gemini/
+/state/
+/reports/
+/auth.json
+/labels.json
+/workspaces.json
+/origins.json
+/ide.window
