@@ -1,12 +1,12 @@
 # Agent Office · 本地像素办公室
 
-A local pixel office for **Codex** and **Gemini / Antigravity** on Linux. Watch projects, follow subagents, read full conversations and start tasks from a browser. The server uses the Python standard library. The interface is in Simplified Chinese.
+A local pixel office for **Codex** and **Gemini / Antigravity** on Linux. Watch projects, follow subagents, read conversations, steer running Codex turns and queue follow-ups from your browser. The server uses the Python standard library. The interface is in Simplified Chinese.
 
 ![两个主项目和一个次级项目入口，画面为虚构任务](docs/office.png)
 
 每个项目一间房。薄荷绿猫耳代表 Codex，紫发星饰代表 Gemini，桌前的小机器人代表子代理。点小人看结果，点房牌看分工，点信箱找待处理。可以把常用项目留在首页，其他项目收进「其他」。
 
-[动画示例](docs/office-demo.gif) · [English quick start](docs/quickstart.md) · [完整对话](docs/history.md) · [普通话听写](docs/voice.md) · [隐私与权限](SECURITY.md)
+[动画示例](docs/office-demo.gif) · [English quick start](docs/quickstart.md) · [运行中补充](docs/tasks.md) · [完整对话](docs/history.md) · [普通话听写](docs/voice.md) · [隐私与权限](SECURITY.md)
 
 ## 三步打开
 
@@ -48,21 +48,33 @@ ssh -N -L 127.0.0.1:8787:127.0.0.1:8787 my-server
 
 | 角色 | 发送与续写 | 可选设置 |
 | --- | --- | --- |
-| Codex | 登录 Codex CLI 后使用 [非交互命令](https://developers.openai.com/codex/noninteractive/) | 按模型缓存提供模型、推理强度和[速度](https://developers.openai.com/codex/speed/)。新任务可选标准或可用的快速档，续写沿用原会话速度 |
+| Codex | 支持交互的版本使用 [App Server](https://developers.openai.com/codex/app-server/)，旧版尝试非交互命令 | 按本机模型缓存提供模型、推理强度和[速度](https://developers.openai.com/codex/speed/)。交互版支持续写时单独选择本轮速度 |
 | Gemini | 登录 Antigravity CLI 后使用 [无头模式](https://antigravity.google/docs/cli/headless/) | 按 `agy models` 列出的 Gemini 型号提供模型与[推理强度](https://antigravity.google/docs/cli/commands/effort/)，速度随所选模型 |
 | 旧版 Gemini CLI 记录 | 浏览历史与导出 | 在原客户端继续 |
 
 1. 在房间下方点「新任务」，或点右上角「新任务」选择工作区。核对显示的路径、角色、模型和权限。页面只提供本机能识别的选项。若客户端刚登录，请点「重新检测」。
 2. 输入文字或点麦克风听写。语音只写入草稿，联网识别需单独同意。按 `Ctrl / ⌘ + Enter` 或点发送。切换项目时暂存在当前页面的草稿随项目切换，刷新页面会清除未发草稿。
-3. 关闭窗口不会停止任务。点顶栏历史按钮查看本次服务启动后最近 20 轮网页任务。最多同时运行 3 轮，同一项目只允许一个网页编辑任务。仅能停止当前服务发起的任务，停止不会撤销已写入的文件。
-4. 点任务详情中的「完整对话」看用户输入、公开进展和完整答复。可以加载更早的记录、逐条复制或导出文本。支持在符合条件的主会话里继续。仍在运行、等待审批、无法确认状态、未登记、已归档的任务和子代理只供查看。
+3. 关闭窗口不会停止任务。点顶栏历史按钮查看本次服务启动后最近 20 项网页任务。最多同时运行 3 项，同一项目只允许一个网页编辑任务。仅能停止当前服务发起的任务，停止不会撤销已写入的文件。
+4. 点任务详情中的「完整对话」看用户输入、公开进展和完整答复。可以加载更早的记录、逐条复制或导出文本。在符合条件的主会话里继续。等待审批、无法确认状态、未登记、已归档的任务和子代理只供查看。
 5. 登录异常时，分别在服务器终端使用 `codex login` 或 `agy login --no-browser`。请使用客户端自己的登录流程，不要把授权码粘到任务里。可用性及权限细节见[运行说明](docs/tasks.md)。
+
+## 进行中怎样追加要求
+
+点小人打开正在运行的主任务，再点「查看对话与补充要求」。右上角的历史按钮可找回网页启动的任务。输入框会按客户端能力提供操作。
+
+- **本轮补充** 直接把更正发给当前 Codex 轮次，沿用正在使用的设置。支持看图的网页任务可粘贴或拖入图片。外部 IDE 需要已加载当前会话并允许直接输入，补充沿用原窗口权限。
+- **排到下一轮** 在当前网页任务成功后继续同一会话。可编辑、撤回或调序，每条单独选择模型、速度、推理强度和权限。Gemini 网页任务采用这种方式。停止或异常时暂停队列。
+- **任务备注** 跨轮保留，仅自己可见。可记录背景和验收要求，不会自动发送给模型。
+
+网页 Codex 任务还可回答普通问题、查看计划、文件变更和修改预览。详见[支持范围与使用示例](docs/tasks.md)。
+
+![网页 Codex 任务中的文字与附图补充，使用虚构示例](docs/live.png)
 
 ## 管理多项工作
 
 | 目的 | 操作 |
 | --- | --- |
-| 找一个任务 | 按 `/` 搜索项目、标题、模型或简报。点「进行中」或「有协作」过滤房间。「其他」内搜索只覆盖次级项目 |
+| 找一个任务 | 按 `/` 搜索项目、标题、模型、备注或简报。点「进行中」或「有协作」过滤房间。「其他」内搜索只覆盖次级项目 |
 | 看分工 | 点房牌、机器人或 `+N` 查看所有成员。名单缩进表示真实上级。点头像可将成员调到前排 |
 | 跟进结果 | 点星星关注。首次打开以后收到的回复标记为未读。点红信箱查看待确认和错误，点「标为已看」可收起本次错误 |
 | 调整顺序 | 点房间或详情中的图钉在同一层级内置顶。桌面用方向键、手机用左右滑动翻页。日夜与暂停动画可单独切换 |
@@ -81,7 +93,7 @@ ssh -N -L 127.0.0.1:8787:127.0.0.1:8787 my-server
 ./office serve --port 8877
 ```
 
-默认用当前用户的临时 systemd 服务运行，不添加开机启动。没有 systemd 用户会话时使用前台模式。停止或重启服务会中断它发起的网页任务，请先让需要保留的任务完成。外部客户端的任务不会被停止。
+默认用当前用户的临时 systemd 服务运行，不添加开机启动。没有 systemd 用户会话时使用前台模式。重启前会检查进行中的网页任务和待发送消息，发现未完成内容时保留现有服务。直接停止服务会中断它发起的网页任务并清空队列，请先让需要保留的任务完成。外部客户端的任务不会被停止。
 
 服务只监听 `127.0.0.1`。启用工作区后，必须能核实连接和服务属于相同的 Linux 账户。未启用工作区的看板在无法识别连接时，可运行 `./office key` 获取本机访问码。不要公开转发端口。私有文件及权限说明见 [SECURITY.md](SECURITY.md)。
 
@@ -95,7 +107,7 @@ npm run check:ui
 python3 tests/ide_cli.py
 ```
 
-开发环境使用 Node.js 24、Playwright 和 axe-core。自动测试用临时用户目录与模拟客户端，不发出付费推理请求。浏览器测试请使用 Linux 普通用户。执行 `python3 tests/studio_server.py` 可临时预览模拟数据，终端会打印随机端口。关闭时按 `Ctrl+C`。
+开发环境使用 Node.js 24、Playwright 和 axe-core。自动测试用临时用户目录与模拟客户端，不发出付费推理请求。浏览器测试请使用 Linux 普通用户。执行 `python3 tests/studio_server.py` 可临时预览模拟数据。加上 `--live` 启用模拟交互客户端，发送以 `WAIT` 开头的测试任务，再在「本轮补充」发送 `DONE` 来结束它。终端会打印随机端口。关闭时按 `Ctrl+C`。
 
 [Codex 采集规则](docs/codex.md) · [Antigravity 与 Gemini 采集规则](docs/gemini.md) · [对话格式与限制](docs/history.md)
 

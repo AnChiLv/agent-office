@@ -16,6 +16,7 @@ import socket
 import urllib.parse
 
 from . import ide
+from .controls import MAX_REQUEST
 from .history import history
 from .runs import RunHub, Conflict
 from .library import Library, atomic_write
@@ -173,7 +174,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, hub.snapshot(library.snapshot("refresh=1" in self.path)))
         if self.command == "GET" and path == "/api/composer" and hub.spaces:
             return self._json(200, hub.capabilities("refresh=1" in self.path))
-        actions = ("/api/send", "/api/output", "/api/stop")
+        actions = ("/api/send", "/api/output", "/api/stop", "/api/interact", "/api/attach", "/api/changes")
         if self.command != "POST" or path not in ("/api/detail", "/api/open", "/api/edit", "/api/history", *actions):
             return self._error(404, "找不到此接口")
         if path in actions and (not hub.spaces or not origin or not self._local_account()):
@@ -181,7 +182,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.headers.get_content_type() != "application/json" or self.headers.get("Transfer-Encoding"):
             return self._error(415, "只接受 JSON")
         n = int(self.headers.get("Content-Length", "0"))
-        if n < 2 or n > (200000 if path == "/api/send" else 8192):
+        if n < 2 or n > (MAX_REQUEST if path in ("/api/send", "/api/interact") else 8192):
             return self._error(413, "请求长度有误")
         body = json.loads(self.rfile.read(n))
         if path in actions:
@@ -191,9 +192,21 @@ class Handler(BaseHTTPRequestHandler):
                 hub.check(body.get("nonce"))
                 if path == "/api/send":
                     return self._json(202, hub.submit(body))
-                if not set(body) <= {"id","nonce","revision"}:
+                if path == "/api/interact":
+                    return self._json(200, hub.interact(body))
+                if path == "/api/attach":
+                    if set(body) != {"nonce", "key"}:
+                        return self._error(400, "只接受当前会话")
+                    return self._json(200, hub.attach(body["key"]))
+                if path == "/api/changes":
+                    if set(body) != {"id", "turn", "nonce"}:
+                        return self._error(400, "只接受当前网页任务和轮次")
+                    return self._json(200, hub.changes(body["id"], body["turn"]))
+                if not set(body) <= ({"id", "nonce", "revision", "turn"} if path == "/api/stop"
+                                     else {"id", "nonce", "revision"}):
                     return self._error(400, "包含未知参数")
-                return self._json(200, hub.get(body.get("id"), body.get("revision", 0), stop=path == "/api/stop"))
+                return self._json(200, hub.get(body.get("id"), body.get("revision", 0), stop=path == "/api/stop",
+                                                turn=body.get("turn")))
             except PermissionError:
                 return self._error(403, "页面已失效，请重新打开任务窗口")
             except Conflict as exc:

@@ -67,6 +67,7 @@ def codex_models(home):
             if "ultrafast" in tiers:
                 speeds.append("ultrafast")
             items.append(dict(id=slug, name=plain(row.get("display_name"), 80) or slug,
+                              images="image" in (row.get("input_modalities") or []),
                               efforts=levels, defaultEffort=default if default in levels else "",
                               speeds=speeds))
     except (OSError, ValueError, KeyError, TypeError, AttributeError, RuntimeError):
@@ -115,7 +116,7 @@ class Catalog:
     def _engine(self, provider):
         codex = provider == "codex"
         models = codex_models(self.home) if codex else []
-        result = dict(provider=provider, name="Codex" if codex else "Gemini · Antigravity",
+        result = dict(provider=provider, name="Codex" if codex else "Gemini · Antigravity", interactive=False,
                       models=models, ready=False, reason="", login="")
         executable = local_binary(self.home, provider)
         if not executable:
@@ -130,7 +131,13 @@ class Catalog:
                     result.update(reason="请在服务器终端运行 " + command, login=command)
                 else:
                     result["ready"] = True
-                    if not codex:
+                    if codex:
+                        # Older exec clients still work in next-turn mode. Never
+                        # retry a failed live launch as a second model request.
+                        version = self._probe([executable, "--version"]).stdout
+                        found = re.search(r"codex-cli (\d+)\.(\d+)\.", version)
+                        result["interactive"] = bool(found and tuple(map(int, found.groups())) >= (0, 179))
+                    else:
                         models.extend(agy_models(self._probe([executable, "--no-server", "models"]).stdout))
             except (OSError, subprocess.TimeoutExpired):
                 if not result["ready"]:
@@ -148,7 +155,7 @@ class Catalog:
             return self.items
 
 
-def command(home, directory, engine, options, prompt, resume=""):
+def command(home, directory, engine, options, prompt, resume="", images=()):
     p = engine["provider"]
     if not engine["ready"]:
         raise ValueError(engine["reason"] or "请先登录客户端")
@@ -157,15 +164,21 @@ def command(home, directory, engine, options, prompt, resume=""):
         raise ValueError("本机未找到已配置的客户端")
     model = next((m for m in engine["models"] if m["id"] == options["model"]), None)
     effort, speed, access = (options[k] for k in ("effort", "speed", "access"))
-    # Codex exec resume restores the original service tier even when a new
-    # -c value was passed. Never promise a speed change it cannot deliver.
+    # Only the app-server supports overriding speed on resumed threads.
     inherited = bool(resume and p == "codex")
+    live = p == "codex" and engine.get("interactive") is True
+    if images and not (live and model and model.get("images")):
+        raise ValueError("当前模型或客户端不支持网页附图，请移除图片或改用支持看图的 Codex 模型")
+    tiers = (["inherit"] if inherited else []) + (model["speeds"] if model and (live or not inherited) else [])
     if (not model or effort not in (model["efforts"] or [""])
-            or speed not in (["inherit"] if inherited else model["speeds"])
+            or speed not in tiers
             or access not in ("read-only", "workspace-write")):
         raise ValueError("所选模型、推理强度、速度或权限不可用，请重新选择")
     if resume and not UUID.fullmatch(resume):
         raise ValueError("当前会话不支持在网页中继续")
+    if live:
+        from .codex_live import prepare
+        return prepare(exe, directory, options, prompt, resume, images)
     if p == "codex":
         argv = [exe, "exec", "--json", "--ignore-user-config", "--skip-git-repo-check",
                 "--sandbox", access, "-C", str(directory),

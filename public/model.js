@@ -186,7 +186,7 @@ export function selectTasks(data,filters,expanded=new Set()) {
     if((provider && t.provider!==provider) || (project && t.project!==project) ||
        (status && t.status!==status))return false
     if(!terms.length)return true
-    const haystack=[t.id,t.title,t.originalTitle,t.project,t.model,t.provider,t.summary,
+    const haystack=[t.id,t.title,t.originalTitle,t.project,t.model,t.provider,t.summary,t.description,
       t.source,STATES[t.status],t.agentName,t.cwd,roleName(t),projectLabel(data,t.project)].filter(Boolean).join(' ').toLocaleLowerCase()
     return terms.every(term=>haystack.includes(term))
   }

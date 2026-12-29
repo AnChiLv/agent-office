@@ -5,7 +5,6 @@ from dataclasses import asdict
 import hmac
 import logging
 import os
-import re
 import secrets
 import signal
 import subprocess
@@ -14,18 +13,15 @@ import threading
 import time
 
 from . import engines, workspaces
+from .controls import (RUN_ID, Conflict, Outbox, Receipts, check_action, check_images, prompt_text, stamp,
+                       CHOICES as TURN_OPTIONS)
 from .events import Transcript, lines, error_detail
 from .library import plain
 
 LOG = logging.getLogger("agent-office")
-RUN_ID = re.compile(r"[a-f0-9]{32}\Z")
 CHOICES = ("provider", "project", "model", "effort", "speed", "access")
 MAX_JOBS = 3
 STOP_SIGNALS = ((4, signal.SIGTERM), (9, signal.SIGKILL))
-
-
-class Conflict(ValueError):
-    pass
 
 
 class Job:
@@ -44,6 +40,28 @@ class Job:
         self.stopping = False
         self.revision = 1
         self.lock = threading.RLock()
+        self.round = 1
+        self.turn = secrets.token_hex(16)
+        self.client = self.question = None
+        self.phase = "正在连接"
+        self.plan = []
+        self.files = set()
+        self.changes = []
+        self.change_chars = 0
+        self.receipts = Receipts()
+        self.outbox = Outbox()
+        self.submission = None
+        self.supports_images = False
+
+    def writing(self, project):
+        with self.lock:
+            return (self.status == "running" and self.options["project"] == project
+                    and (self.options["access"] == "workspace-write"
+                         or any(r["options"]["access"] == "workspace-write" for r in self.outbox.entries)))
+
+    def accepting(self):
+        return (self.status == "running" and self.process is not None and not self.stopping and not self.transcript.failed
+                and not self.transcript.finished and not (self.client and self.client.terminal))
 
     def info(self, revision=None):
         with self.lock:
@@ -51,10 +69,23 @@ class Job:
             result = dict(id=self.id, **self.options, key=t.task, parentKey=self.key, title=self.title,
                           startedAt=self.start, endedAt=self.end, status=self.status, stopping=self.stopping,
                           tokens=t.tokens, error=self.error, notice=t.notice, revision=self.revision,
-                          partial=t.partial)
+                          partial=t.partial, pendingCount=len(self.outbox.entries), round=self.round,
+                          phase=self.phase, needsInput=bool(self.question))
             if revision is not None and revision != self.revision:
                 result["messages"] = t.export()
+                ready = self.accepting() and (not self.client or self.client.ready)
+                result["control"] = dict(
+                    subject=self.id, turn=self.turn, origin="web",
+                    canSteer=bool(ready and self.client and not self.question),
+                    canQueue=bool(ready and t.session_id),
+                    pending=self.outbox.public(), images=self.supports_images,
+                    question=self.question, plan=self.plan, files=sorted(self.files), changeCount=len(self.changes))
             return result
+
+    def terminate(self, child):
+        with self.lock:
+            if self.process is child:
+                self.signal_group(signal.SIGKILL)
 
     def signal_group(self, sig):
         # Only the group leader we created. No client-controlled PIDs.
@@ -73,10 +104,16 @@ class Job:
         with self.lock:
             if self.status != "running" or self.stopping:
                 return
+            sent = self.client and self.client.interrupt()
             self.stopping = True
+            self.phase = "正在停止"
             self.revision += 1
-            self.signal_group(signal.SIGINT)
-            for delay, sig in STOP_SIGNALS:
+            signals = STOP_SIGNALS
+            if sent:
+                signals = ((1.5, signal.SIGINT), *signals)
+            else:
+                self.signal_group(signal.SIGINT)
+            for delay, sig in signals:
                 action = threading.Timer(delay, self.signal_group, (sig,))
                 action.daemon = True
                 action.start()
@@ -87,6 +124,7 @@ class RunHub:
         self.library = library
         self.catalog = engines.Catalog(library.home)
         self.nonce = secrets.token_urlsafe(32)
+        self.ide_receipts = Receipts()
         self.lock = threading.RLock()
         self.jobs = {}
         self.closed = False
@@ -140,9 +178,11 @@ class RunHub:
 
     def submit(self, body):
         required = {"id", "nonce", "key", "prompt", *CHOICES}
-        if set(body) != required or not all(type(v) is str for v in body.values()):
+        if set(body) - {"images"} != required or not all(type(v) is str for k, v in body.items() if k != "images"):
             raise ValueError("提交内容不完整或包含未知参数")
         self.check(body["nonce"])
+        images = check_images(body.get("images", []))
+        signature = stamp(body)
         run_id = body["id"]
         if not RUN_ID.fullmatch(run_id):
             raise ValueError("无效的请求编号")
@@ -150,14 +190,10 @@ class RunHub:
             if self.closed:
                 raise Conflict("服务准备停止，请重新打开网页")
             if run_id in self.jobs:
+                if self.jobs[run_id].submission != signature:
+                    raise Conflict("请求编号已用于其他内容，请核对最近任务")
                 return self.jobs[run_id].info(0)
-        prompt = body["prompt"]
-        if not prompt.strip() or len(prompt) > 32000 or "\x00" in prompt:
-            raise ValueError("请输入 1 到 32,000 字的任务")
-        try:
-            prompt.encode("utf8")
-        except UnicodeError:
-            raise ValueError("输入包含无效字符") from None
+        prompt = prompt_text(body["prompt"])
         options = {k: body[k] for k in CHOICES}
         workspace = self.spaces.get(options["project"])
         if not workspace:
@@ -170,24 +206,29 @@ class RunHub:
             raise ValueError("请选择可用的客户端")
         key = body["key"]
         resume = self._resume(key, options, directory)
-        cmd, data = engines.command(self.library.home, directory, engine, options, prompt, resume)
+        cmd, data = engines.command(self.library.home, directory, engine, options, prompt, resume, images)
         with self.lock:
             if self.closed:
                 raise Conflict("服务准备停止，请重新打开网页")
             if run_id in self.jobs:
+                if self.jobs[run_id].submission != signature:
+                    raise Conflict("请求编号已用于其他内容，请核对最近任务")
                 return self.jobs[run_id].info(0)
             current = [r.info() for r in self.jobs.values() if r.status == "running"]
             if len(current) >= MAX_JOBS:
                 raise Conflict("当前网页已有多项任务运行，请稍后再试")
             if key and any(r["key"] == key for r in current):
                 raise Conflict("这条会话正在运行，请等待回复")
-            if any(r["project"] == workspace.project and r["access"] == options["access"] == "workspace-write"
-                   for r in current):
-                raise Conflict("此项目已有网页任务正在编辑文件，请等它结束或使用只读模式")
+            self._check_writer(options)
             while len(self.jobs) >= 20:
                 old = next(k for k, j in self.jobs.items() if j.status != "running")
                 self.jobs.pop(old)
             job = Job(run_id, options, key, prompt)
+            job.submission = signature
+            job.supports_images = self._images(engine, options)
+            if images and job.transcript.messages:
+                job.transcript.messages[-1]["imageCount"] = len(images)
+            job.transcript.session_id = resume
             self.jobs[run_id] = job
             job.worker = threading.Thread(target=self._worker, args=(job, workspace, cmd, data), daemon=True)
             job.worker.start()
@@ -209,32 +250,124 @@ class RunHub:
                 and hmac.compare_digest(nonce, self.nonce)):
             raise PermissionError
 
-    def get(self, run_id, revision=0, *, stop=False):
+    def get(self, run_id, revision=0, *, stop=False, turn=None):
         if not isinstance(run_id, str) or type(revision) is not int or not RUN_ID.fullmatch(run_id):
             raise ValueError("无效的任务请求")
         with self.lock:
             job = self.jobs[run_id]
         if stop:
-            job.stop()
+            with job.lock:
+                if (turn is not None or job.round > 1) and turn != job.turn:
+                    raise Conflict("轮次已变化，未停止。请核对最新回复。")
+                job.stop()
         return job.info(revision)
 
-    def _worker(self, job, workspace, cmd, data):
+    def attach(self, key):
+        from . import ide_live
+        return ide_live.interact(self, key)
+
+    def changes(self, run_id, turn):
+        if not isinstance(run_id, str) or not RUN_ID.fullmatch(run_id):
+            raise ValueError("无效的任务请求")
+        with self.lock:
+            job = self.jobs[run_id]
+        with job.lock:
+            if job.turn != turn:
+                raise Conflict("轮次已更改，请重新打开文件变更")
+            return {"turn": turn, "items": job.changes.copy()}
+
+    def _ide_interact(self, body):
+        from . import ide_live
+        return self.ide_receipts.once(body, lambda: ide_live.interact(self, body["subject"], body))
+
+    def _check_writer(self, options, exclude=None):
+        # Called under hub.lock. A queued write reserves the same slot as a live write.
+        if options["access"] == "workspace-write" and any(
+                j is not exclude and j.writing(options["project"]) for j in self.jobs.values()):
+            raise Conflict("此项目已有网页任务正在编辑文件，请等它结束或使用只读模式")
+
+    @staticmethod
+    def _images(engine, options):
+        return bool(engine.get("interactive") and any(
+            m["id"] == options["model"] and m.get("images") for m in engine["models"]))
+
+    def _prepare_next(self, options, prompt, sid):
+        workspace = self.spaces[options["project"]]
+        if not sid or (options["access"] == "workspace-write" and not workspace.writable):
+            raise ValueError("无法确认当前会话或项目权限")
+        engine = self.catalog.get().get(options["provider"])
+        if not engine:
+            raise ValueError("原客户端不可用")
+        return engines.command(self.library.home, workspace.directory(), engine, options, prompt, sid)
+
+    def interact(self, body):
+        self.check(body.get("nonce"))
+        check_action(body)
+        if not RUN_ID.fullmatch(body["subject"]):
+            return self._ide_interact(body)
+        with self.lock:
+            job = self.jobs[body["subject"]]
+        return job.receipts.once(body, lambda: self._change(job, body))
+
+    def _change(self, job, body):
+        action = body["action"]
+
+        def validate():
+            if self.closed or job.turn != body["turn"]:
+                raise Conflict("轮次已更改，未发送。请核对最新对话。")
+            if action != "remove" and not job.accepting():
+                raise Conflict("本轮已结束或正在停止，内容未发送。")
+
+        with job.lock:
+            validate()
+            client = job.client
+            sid = job.transcript.session_id
+            opts = job.options.copy()
+        if action in ("steer", "answer"):
+            if not client:
+                raise Conflict("本轮客户端暂时无法接收补充")
+            if body.get("images") and not job.supports_images:
+                raise ValueError("本轮模型不支持附图")
+            return client.steer(body) if action == "steer" else client.answer(body)
+        if action == "enqueue":
+            opts.update({k: body[k] for k in TURN_OPTIONS})
+            # Validate all settings here and again when the queued entry starts.
+            self._prepare_next(opts, body["prompt"], sid)
+        with self.lock, job.lock:
+            validate()
+            if action == "enqueue":
+                self._check_writer(opts, exclude=job)
+            result = job.outbox.apply(body, opts)
+            job.revision += 1
+            return result
+
+    def _execute(self, job, workspace, cmd, data):
         errors = bytearray()
         code = None
         t = job.transcript
+        interactive = isinstance(data, tuple)
+
+        def remember(key):
+            self.library.remember_project(key, workspace.project)
+
         try:
-            # Unlinked private input file avoids a pipe deadlock for long prompts.
-            # The program inherits it only as stdin. No prompt in argv or logs.
             with tempfile.TemporaryFile(dir=self.library.state_dir) as source, job.lock:
                 if job.stopping:
-                    return
-                source.write(data)
-                source.seek(0)
-                del data
+                    return None, ""
+                if not interactive:
+                    # Private, unlinked stdin. Never put prompt text on the command line.
+                    source.write(data)
+                    source.seek(0)
                 child = subprocess.Popen(cmd, cwd=workspace.directory(), env=engines.environment(self.library.home),
-                                         stdin=source, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                         stdin=subprocess.PIPE if interactive else source,
+                                         stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                          start_new_session=True, shell=False, close_fds=True, umask=0o077)
                 job.process = child
+                if interactive:
+                    from .codex_live import LiveClient
+                    job.client = LiveClient(job, child, data)
+                job.phase = "正在连接" if interactive else "正在处理"
+                job.revision += 1
 
             def drain():
                 with child.stderr as stream:
@@ -245,41 +378,106 @@ class RunHub:
             reader = threading.Thread(target=drain, daemon=True)
             reader.start()
             with child.stdout as stream:
-                for event in lines(stream):
-                    with job.lock:
-                        previous = t.task
-                        t.consume(event)
-                        job.revision += 1
-                    if not previous and t.task:
-                        self.library.remember_project(t.task, workspace.project)
+                if interactive:
+                    job.client.run(remember)
+                else:
+                    for event in lines(stream):
+                        with job.lock:
+                            previous = t.task
+                            t.consume(event)
+                            job.revision += 1
+                        if not previous and t.task:
+                            remember(t.task)
+            deadline = time.monotonic() + 5
             while True:
                 with job.lock:
                     code = child.poll()
                     if code is not None:
                         job.process = None
                         break
+                    if interactive and time.monotonic() > deadline:
+                        job.terminate(child)
                 time.sleep(.05)
             reader.join(timeout=1)
         except Exception as exc:
             LOG.warning("Task failed (%s)", type(exc).__name__)
             job.signal_group(signal.SIGKILL)
-            if job.process:
-                with job.lock:
+            with job.lock:
+                if job.process:
                     job.process.wait()
+                    for stream in (job.process.stdin, job.process.stdout, job.process.stderr):
+                        if stream and not stream.closed:
+                            stream.close()
                     job.process = None
         finally:
             with job.lock:
-                job.process = None
+                job.client = job.question = None
+                job.revision += 1
+            self.library.invalidate()
+        return code, error_detail(errors.decode(errors="replace"))
+
+    def _worker(self, job, workspace, cmd, data):
+        t = job.transcript
+        while True:
+            code, detail = self._execute(job, workspace, cmd, data)
+            with job.lock:
+                success = code == 0 and t.finished and not t.failed
                 if job.stopping:
-                    job.status = "paused"
-                elif code == 0 and t.finished and not t.failed:
-                    job.status = "done" if t.answered() else "unknown"
+                    status = "paused"
+                elif success:
+                    status = "done" if t.answered() else "unknown"
                     if not t.answered():
                         job.error = "客户端已结束，但没有记录到最终答复。请核对完整对话。"
                 else:
-                    job.status = "error"
-                    job.error = (t.problem or error_detail(errors.decode(errors="replace")) or
-                                 "客户端没有返回完成信号，请检查登录、工作目录与本机 CLI。")
+                    status = "error"
+                    job.error = (t.problem or detail or "客户端没有返回完成信号，请检查登录、工作目录与本机 CLI。")
+                pending = status == "done" and bool(job.outbox.entries)
+                if pending:
+                    job.phase = "正在核对下一轮"
+                    job.revision += 1
+
+            if pending:
+                try:
+                    # Re-read the authoritative session, even if the last process
+                    # exited cleanly. Never start a new thread as a fallback.
+                    sid = self._resume(t.task, job.options, workspace.directory())
+                    if not sid or sid != t.session_id:
+                        raise Conflict("暂时无法核对原会话")
+                    # The only allowed concurrent queue change between turns is removal.
+                    while True:
+                        with job.lock:
+                            if job.stopping or not job.outbox.entries:
+                                break
+                            entry = job.outbox.entries[0]
+                        cmd, data = self._prepare_next(entry["options"], entry["prompt"], sid)
+                        engine = self.catalog.get()[entry["options"]["provider"]]
+                        with self.lock, job.lock:
+                            if self.closed or job.stopping or not job.outbox.entries:
+                                break
+                            if job.outbox.entries[0] is not entry:
+                                continue
+                            self._check_writer(entry["options"], exclude=job)
+                            job.outbox.pop()
+                            job.turn = secrets.token_hex(16)
+                            job.round += 1
+                            job.options = entry["options"]
+                            job.supports_images = self._images(engine, job.options)
+                            t.advance(entry["prompt"])
+                            job.phase, job.plan, job.files = "正在连接", [], set()
+                            job.changes, job.change_chars = [], 0
+                            job.revision += 1
+                            status = "running"
+                            break
+                except Exception as exc:
+                    status = "paused"
+                    with job.lock:
+                        why = str(exc) if isinstance(exc, ValueError) else "暂时无法核对客户端"
+                        job.error = "队列已暂停，待发送内容仍在。" + why
+                if status == "running":
+                    continue
+            with job.lock:
+                job.status = "paused" if job.stopping else status
+                job.phase = ""
                 job.end = int(time.time())
                 job.revision += 1
-            self.library.invalidate()
+            return

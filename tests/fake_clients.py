@@ -19,7 +19,8 @@ def install(home):
         exe.chmod(0o700)
     (home / ".codex").mkdir()
     models = [
-        dict(slug="sample-pro", display_name="Sample Pro", default_reasoning_level="medium",
+        dict(slug="sample-pro", display_name="Sample Pro", input_modalities=["text","image"],
+             default_reasoning_level="medium",
              supported_reasoning_levels=[{"effort": v} for v in ("low", "medium", "high")],
              service_tiers=[{"id": "priority"}]),
         dict(slug="sample-mini", display_name="Sample Mini", default_reasoning_level="low",
@@ -37,6 +38,127 @@ def write(path, **data):
         print(json.dumps(data, ensure_ascii=False), file=f)
 
 
+def live(home, args):
+    """A minimal app-server fixture with pause points controlled by test inputs."""
+    assert "features.default_mode_request_user_input=true" in args
+    sid = tid = path = settings = prompt = None
+
+    def event(typ, **data):
+        write(path, timestamp=int(time.time()), type="event_msg", payload=dict(type=typ, **data))
+
+    def notice(method, **data):
+        emit(method=method, params=dict(threadId=sid, turnId=tid, **data))
+
+    def item(kind, **data):
+        notice("item/completed", item=dict(type=kind, **data))
+
+    def finish(status="completed"):
+        text = "已完成本轮核对。\n\n" + chr(96)*3 + "py\nprint(42)\n" + chr(96)*3
+        if status == "completed":
+            item("agentMessage", phase="final_answer", id="msg", text=text)
+            event("agent_message", message=text, phase="final_answer")
+            event("task_complete", turn_id=tid, last_agent_message=text)
+        else:
+            event("turn_aborted", turn_id=tid)
+        notice("turn/completed", turn=dict(id=tid, status=status))
+
+    for line in sys.stdin:
+        req = json.loads(line)
+        rid = req.get("id")
+        op = req.get("method")
+        data = req.get("params") or {}
+
+        def reply(**result):
+            emit(id=rid, result=result)
+
+        if op == "initialize":
+            reply(userAgent="office-test")
+        elif op == "config/read":
+            assert data["cwd"] == str(Path.cwd())
+            reply(config={"mcp_servers":{"test-server":{"enabled":True,"command":"PRIVATE"}}})
+        elif op in ("thread/resume", "thread/start"):
+            settings = data
+            assert data["cwd"] == str(Path.cwd()) and data["approvalPolicy"] == "never"
+            assert data["runtimeWorkspaceRoots"] == [data["cwd"]]
+            assert data["config"]["sandbox_workspace_write"]["network_access"] is False
+            assert data["config"]["mcp_servers"] == {"test-server":{"enabled":False}}
+            sid = data.get("threadId") or str(uuid.uuid4())
+            tid = str(uuid.uuid4())
+            path = home / ".codex/sessions" / f"rollout-{sid}.jsonl"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if not path.exists():
+                write(path, timestamp=int(time.time()), type="session_meta", payload=dict(id=sid, cwd=data["cwd"]))
+            sandbox = dict(type="workspaceWrite" if data["sandbox"] == "workspace-write" else "readOnly",
+                           writableRoots=[], networkAccess=False, excludeSlashTmp=True, excludeTmpdirEnvVar=True)
+            if (home / "unsafe").exists():
+                sandbox["networkAccess"] = True
+            reply(thread={"id": sid}, model=data["model"], cwd=data["cwd"], approvalPolicy="never",
+                  runtimeWorkspaceRoots=[data["cwd"]], sandbox=sandbox)
+        elif op == "turn/start":
+            prompt = data["input"][0]["text"]
+            assert prompt not in str(args) and data["threadId"] == sid
+            write(home / "observed.jsonl", args=args, sid=sid, turn=tid, prompt=prompt, settings=settings,
+                  effort=data["effort"], speed=data.get("serviceTierForTurn"))
+            now = int(time.time())
+            write(path, timestamp=now, type="turn_context", payload=dict(model=data["model"], effort=data["effort"]))
+            event("task_started", turn_id=tid)
+            event("user_message", message=prompt)
+            reply(turn=dict(id=tid, status="inProgress"))
+            notice("turn/plan/updated", plan=[dict(step="核对文件范围", status="completed"),
+                                             dict(step="整理变更清单", status="inProgress")])
+            notice("thread/tokenUsage/updated", tokenUsage=dict(total=dict(totalTokens=51)))
+            item("agentMessage", id="hide", phase="analysis", text="PRIVATE")
+            item("reasoning", text="PRIVATE")
+            item("commandExecution", aggregatedOutput="PRIVATE")
+            item("fileChange", status="completed", changes=[
+                dict(path=str(Path.cwd() / "docs/说明.md"), kind=dict(type="update"),
+                     diff="@@ -1 +1 @@\n-旧说明\n+新说明\n+password=PRIVATE\n+<button id='untrusted'>"),
+                dict(path="/outside/PRIVATE"), dict(path="../PRIVATE")])
+            emit(method="item/completed", params=dict(threadId=sid, turnId="other",
+                 item=dict(type="agentMessage", phase="final_answer", text="PRIVATE")))
+            text = "正在核对第二项。"
+            event("agent_message", message=text, phase="commentary")
+            item("agentMessage", id="progress", phase="commentary", text=text)
+            notice("item/started", item=dict(type="agentMessage", id="msg", phase="final_answer"))
+            notice("item/agentMessage/delta", itemId="msg", delta="正在整理…")
+            if prompt.startswith("ASK"):
+                emit(id=31, method="item/tool/requestUserInput", params=dict(threadId=sid, turnId=tid,
+                     questions=[dict(id="format", header="确认格式", question="使用哪种格式？",
+                     options=[dict(label="简报", description="只留结论"), dict(label="详细报告")])]))
+            elif prompt.startswith("DENY"):
+                emit(id=32, method="item/commandExecution/requestApproval", params=dict(threadId=sid, turnId=tid,
+                     command="PRIVATE"))
+            elif not prompt.startswith(("WAIT", "整理星图校验报告")):
+                finish()
+        elif op == "turn/steer":
+            assert data["expectedTurnId"] == tid and data["threadId"] == sid
+            text = data["input"][0]["text"]
+            if text == "REJECT":
+                emit(id=rid, error={"message": "PRIVATE"})
+                continue
+            event("user_message", message=text)
+            write(home / "steered.jsonl", sid=sid, tid=tid, text=text, client=data["clientUserMessageId"])
+            if text == "DISCONNECT":
+                return 1
+            reply(turnId=tid)
+            if text == "DONE":
+                finish()
+            elif text == "FAIL":
+                finish("failed")
+        elif op == "turn/interrupt":
+            assert data["turnId"] == tid and data["threadId"] == sid
+            reply()
+            finish("interrupted")
+        elif rid in (31, 32):
+            if rid == 31:
+                answer = req["result"]["answers"]["format"]["answers"][0]
+                event("user_message", message=answer)
+            else:
+                assert req["result"]["decision"] == "decline"
+            finish()
+    return 0
+
+
 def main():
     home = Path.home()
     if not (home / ".office-test").is_file() or not Path(__file__).resolve().is_relative_to(home):
@@ -45,6 +167,9 @@ def main():
     codex = Path(sys.argv[0]).name == "codex"
     if args == (["login", "status"] if codex else ["login", "--status"]):
         return int((home / ("offline-" + Path(sys.argv[0]).name)).exists())
+    if codex and args == ["--version"]:
+        print("codex-cli 0.179.0" if (home / "live-client").exists() else "codex-cli 0.178.0")
+        return 0
     if args == ["--no-server", "models"]:
         print("gemini-sample-high    Gemini Sample (High)")
         print("gemini-sample-low     Gemini Sample (Low)")
@@ -53,6 +178,8 @@ def main():
         return 0
     assert Path.cwd().is_relative_to(home)
     assert "TEST_PRIVATE_VARIABLE" not in os.environ
+    if codex and args[:2] == ["app-server", "--stdio"]:
+        return live(home, args)
     raw = sys.stdin.read()
     prompt = raw if codex else json.loads(raw)["message"]["content"]
     assert prompt not in args
@@ -114,6 +241,11 @@ def main():
         write(path, type="PLANNER_RESPONSE", source="MODEL", created_at=now, content=answer,
               input_tokens=10, output_tokens=2, model=args[args.index("--model")+1], status="DONE")
         emit(event="init", conversation_id=sid)
+        if prompt.startswith("WAIT"):
+            for _ in range(500):
+                if (home / "continue").exists():
+                    break
+                time.sleep(.04)
         emit(event="step_update", step_update=dict(step_type="tool_call", text_delta="PRIVATE"))
         for i, part in enumerate([answer[:5], answer[5:]]):
             emit(event="step_update", step_update=dict(step_index=1, step_type="agent_response",

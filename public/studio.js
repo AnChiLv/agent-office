@@ -2,6 +2,8 @@ import {html,icon,avatar,taskAvatar,paintFaces} from './view.js'
 import {STATES,ROLES,compact,fullTime,relativeTime} from './model.js'
 import {formatReply} from './reading.js'
 import {attachVoice} from './voice.js'
+import {createTurnPanel,requestId} from './turns.js'
+import {createAttachments} from './attachments.js'
 
 const $=id=>document.getElementById(id)
 const show=(id,on)=>{$(id).hidden=!on}
@@ -38,16 +40,38 @@ function row(m,p){
     body.textContent=m.text
     body.classList.add('literal')
   }else body.innerHTML=formatReply(m.text)
+  if(m.imageCount){
+    const n=document.createElement('small')
+    n.textContent='附图 '+m.imageCount+' 张'
+    article.firstElementChild.append(n)
+  }
+  if(m.streaming)article.classList.add('streaming')
+  const quote=document.createElement('button')
+  quote.type='button';quote.className='iconBtn quote'
+  quote.title=user?'放回输入框':'引用到输入框'
+  quote.setAttribute('aria-label',quote.title)
+  quote.dataset.quote=user?'reuse':'quote'
+  quote.innerHTML=icon('corner-down-left')
+  article.firstElementChild.append(quote)
+  for(const pre of body.querySelectorAll('pre')){
+    const b=document.createElement('button')
+    b.type='button';b.dataset.copyCode='';b.textContent='复制代码'
+    pre.before(b)
+  }
   return article
 }
 
 export function createStudio({api,toast,copy,getSnapshot,refresh}){
   const dialog=$('studio'),form=$('composer'),input=$('runPrompt'),log=$('studioLog')
   const voice=attachVoice({input,button:$('speak'),hint:$('voiceNote')})
+  const panel=createTurnPanel({interact,toast,copy,saveNote,stopVoice:voice.stop,
+    loadChanges:c=>api('changes',{id:c.subject,turn:c.turn,nonce:caps.nonce})})
+  let control=null,timing='',draftTurn='',attachTimer,attachment='',stage='',confirmTurn=''
+  let deliveryError=''
   let generation=0,mode='',task=null,project='',provider='',caps=null,job=null
   let cursor=null,history=[],partial=false,live=[],loading=false,sending=false,stopConfirm=false
   let timeout,loadTimer,lastKnown=0
-  const drafts=new Map(),copyMap=new WeakMap()
+  const drafts=new Map(),copyMap=new WeakMap(),rendered=new WeakMap()
   const snapshot=()=>getSnapshot()||{}
   const current=gen=>dialog.open&&gen===generation
   const active=()=>job?.status==='running'
@@ -55,25 +79,51 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
   const caption=p=>snapshot().layout?.primary?.find(r=>r.project===p)?.label||p
   const workspace=()=>caps?.workspaces.find(x=>x.project===project)
   const engine=()=>caps?.engines[provider]
-  const draftKey=()=>task?.key||'new.'+project
+  const draftKey=()=>active()?'live.'+job.id:job?.key||task?.key||'new.'+project
+  const pictures=createAttachments({key:draftKey,toast,changed:()=>{
+    if(!draftTurn&&turnInput())draftTurn=control.turn
+    saveDraft()
+    updateButton()
+  }})
+  const runningTarget=()=>active()||mode==='history'&&task?.status==='running'
+  const turnInput=()=>!!(control&&!control.question&&(control.canSteer||control.canQueue)&&runningTarget())
+  const changedTurn=()=>!!(mode!=='new'&&(input.value.trim()||pictures.current())&&draftTurn&&
+    (!turnInput()||draftTurn!==control.turn))
+  const noteTarget=()=>taskByKey(job?.key)||task
   const trouble=e=>note('studioError',e?.name==='AbortError'?'请求超时，请先检查「最近网页任务」再决定是否重试。':
     e?.message==='Failed to fetch'?'本地连接中断，请检查端口转发。':e?.message||'请求失败，请重试。')
   function saveDraft(){
     if(form.hidden||sending||!mode)return
     const key=draftKey()
-    if(!input.value.trim())drafts.delete(key)
-    else if(drafts.get(key)?.text!==input.value)drafts.set(key,{text:input.value})
+    if(!input.value.trim()&&!pictures.current())drafts.delete(key)
+    else if(drafts.get(key)?.text!==input.value)drafts.set(key,{text:input.value,turn:draftTurn})
   }
   function restoreDraft(){
     voice.stop()
     input.value=drafts.get(draftKey())?.text||''
+    draftTurn=drafts.get(draftKey())?.turn||''
     updateButton()
   }
+  function moveDraft(id,key){
+    const source='live.'+id
+    if(!key||drafts.has(key))return
+    pictures.move(source,key)
+    if(drafts.has(source)){
+      drafts.set(key,drafts.get(source))
+      drafts.delete(source)
+    }
+  }
   function finish(){
-    clearTimeout(timeout);clearTimeout(loadTimer)
+    clearTimeout(timeout);clearTimeout(loadTimer);clearTimeout(attachTimer)
     generation++
     saveDraft()
     voice.stop()
+    panel.reset()
+    pictures.reset()
+    control=null;attachment=timing=draftTurn=stage=confirmTurn=deliveryError=''
+    show('turnModes',false);show('draftWarning',false);show('runControls',true);show('jumpLatest',false)
+    input.placeholder='输入任务内容，也可以点麦克风听写…'
+    input.setAttribute('aria-label','任务内容')
     mode=''
     history=[];live=[];cursor=null;task=null;job=null;caps=null
     input.value=''
@@ -88,6 +138,7 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
     if(dialog.open)dialog.close()
     finish()
     drafts.clear()
+    pictures.reset(true)
     show('newTask',false);show('recentWeb',false)
   }
   function open(next){
@@ -108,24 +159,32 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
     $('studioTitle').textContent=jobs?'最近网页任务':fresh?'新建任务':task?.title||job?.title||'完整对话'
     $('studioTitle').title=$('studioTitle').textContent
     const tag=task?.branchKind==='agent'?'子代理':task?.branchKind==='question'?'追问':''
-    $('studioContext').textContent=jobs?'只显示本次服务启动后通过本网页发起的最近 20 轮':
-      fresh?'在已登记的项目中开始一段对话':[caption(project),ROLES[provider],tag,task?.model||job?.model].filter(Boolean).join(' · ')
+    $('studioContext').textContent=jobs?'显示本次服务启动后，由网页发起的最近 20 项任务':
+      fresh?'在已登记的项目中开始一段对话':[caption(project),ROLES[provider],tag,job?.model||task?.model].filter(Boolean).join(' · ')
     $('studioFace').innerHTML=jobs?icon('history'):task?taskAvatar(task,40):avatar(provider||'codex',40,'running')
     paintFaces($('studioFace'))
+    panel.update(control,noteTarget())
   }
   function sync(next){
     show('newTask',next.canCompose)
     const n=next.runs?.filter(r=>r.status==='running').length||0
+    const waiting=next.runs?.filter(r=>r.status==='running'&&r.needsInput).length||0
     show('recentWeb',!!next.runs?.length)
     const count=$('recentWeb').querySelector('b')
-    count.hidden=!n;count.textContent=n||''
-    $('recentWeb').title='最近网页任务'+(n?' · '+n+' 进行中':'')
+    count.hidden=!n;count.textContent=waiting?'!':n||''
+    count.classList.toggle('pending-answer',!!waiting)
+    $('recentWeb').title='最近网页任务'+(waiting?' · '+waiting+' 个待答复':n?' · '+n+' 进行中':'')
+    $('recentWeb').setAttribute('aria-label',$('recentWeb').title)
+    for(const r of next.runs||[])if(r.status!=='running'&&r.id!==job?.id)moveDraft(r.id,r.key)
     if(!dialog.open)return
+    panel.update(control,noteTarget())
     if(mode==='recent')drawRecent()
     else if(mode==='history'&&task&&!job){
       const latest=taskByKey(task.key)
       if(latest&&(latest.updatedAt!==lastKnown||latest.status!==task.status)){
         task=latest
+        if(task.status!=='running')setControl(null)
+        else if(!control&&caps)connect(generation)
         permit()
         if(!history.length||log.scrollHeight-log.scrollTop-log.clientHeight<80&&!cursor)readPage()
         else if(history.length){
@@ -145,7 +204,7 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
     const items=snapshot().runs||[]
     $('studioJobs').innerHTML=items.map(r=>`<button type="button" class="job-row" data-job="${html(r.id)}">
       ${avatar(r.provider,34,r.status)}<span><strong>${html(r.title)}</strong><small>${html(caption(r.project))} · ${relativeTime(r.startedAt)}</small></span>
-      <span class="mini-status ${r.status}">${STATES[r.status]}</span>${icon('chevron-right')}</button>`).join('')
+      <span class="mini-status ${r.status}">${r.needsInput?'等你答复':STATES[r.status]}${r.pendingCount?' · 排队 '+r.pendingCount:''}</span>${icon('chevron-right')}</button>`).join('')
     paintFaces($('studioJobs'))
     show('studioJobs',true)
   }
@@ -212,10 +271,11 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
   function setModel(effort,speed){
     const saved=prefs(provider),m=engine().models.find(x=>x.id===$('runModel').value)
     if(!m)return
-    if(task&&provider==='codex'){
-      const known=speeds[task.speed]||speeds[job?.speed]
-      fill($('runSpeed'),[['inherit',known?known+' · 沿用':'沿用会话']],'inherit')
-      $('runSpeed').title='续写时 Codex 沿用会话速度。新建任务时可重新选择。'
+    if((task||active())&&provider==='codex'){
+      const known=speeds[task?.speed]||speeds[job?.speed]
+      const allowed=engine().interactive?m.speeds.map(s=>[s,speeds[s]||s]):[]
+      fill($('runSpeed'),[['inherit',known?known+' · 沿用':'沿用会话'],...allowed],'inherit')
+      $('runSpeed').title=allowed.length?'选择下一轮的速度':'当前版本续写时沿用会话速度'
     }else{
       fill($('runSpeed'),m.speeds.map(s=>[s,provider==='gemini'?'随模型':speeds[s]]),speed||saved.speed||'default')
       $('runSpeed').title=provider==='gemini'?'模型决定速度':'选择本次任务的服务速度'
@@ -227,40 +287,125 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
   }
   function lockReason(){
     if(mode==='new')return ''
+    if(turnInput())return ''
+    if(active())return control?.question?'请先回答上方问题，任务会在收到答复后继续。':''
     if(!task)return '此轮暂未关联到本地会话。你仍可查看本轮输出。'
     if(task.parent||task.branchKind!=='main')return '这是独立分支。请回到主任务继续对话。'
     if(task.archived)return '已归档会话仅供阅读。'
     if(task.source==='Gemini CLI'||!allowedId.test(task.id))return '此来源暂时只能在原客户端继续。'
     if(!workspace())return '该项目尚未登记可执行的目录，当前仅供阅读。'
     if(snapshot().runs?.some(r=>r.key===task.key&&r.status==='running'))return '这条会话正在运行，可从最近网页任务中查看。'
-    if(task.status==='running'||task.status==='waiting')return '会话正在运行或等待确认，请先在原客户端处理。'
+    if(task.status==='running'||task.status==='waiting')return attachment||'会话正在运行或等待确认，请先在原客户端处理。'
     if(task.status==='unknown')return '当前无法核实会话状态，已暂停续写。'
     return ''
   }
   function permit(){
-    if(!caps||mode==='recent'||active()){show('composer',false);return}
+    if(!caps||mode==='recent'){show('composer',false);return}
     const reason=lockReason(),hidden=form.hidden
-    if(reason&&!hidden){saveDraft();voice.stop()}
+    const hide=!!reason||(active()&&!turnInput())
+    if(hide&&!hidden){saveDraft();voice.stop()}
     note('studioLock',reason)
-    show('composer',!reason)
-    if(!reason&&hidden)restoreDraft()
-    else if(!reason)updateButton()
+    show('composer',!hide)
+    if(!hide&&hidden)restoreDraft()
+    else if(!hide)updateButton()
+  }
+  function setControl(c){
+    const old=control
+    control=c
+    if(!c){attachment='';clearTimeout(attachTimer)}
+    const label=c?.turn||''
+    const changed=stage!==label
+    if(changed){
+      stage=label
+      if(old?.turn||draftTurn)voice.stop()
+      stopConfirm=false;confirmTurn=''
+    }
+    if(changed||!timing||timing==='steer'&&!c?.canSteer||timing==='enqueue'&&!c?.canQueue)
+      timing=c?.canSteer?'steer':c?.canQueue?'enqueue':''
+    panel.update(c,noteTarget())
+    if(!caps)return
+    if(changed&&c&&active()){
+      header()
+      setup()
+    }else permit()
+  }
+  async function saveNote({key,description}){
+    const gen=generation
+    const result=await api('edit',{key,description})
+    if(!current(gen))return
+    if(task?.key===key)task=result.tasks.find(t=>t.key===key)||task
+    await refresh()
+    if(current(gen))panel.update(control,noteTarget())
+  }
+  async function connect(gen){
+    clearTimeout(attachTimer)
+    if(!current(gen)||!caps||job||mode!=='history'||task?.status!=='running'||task.parent||
+       task.branchKind!=='main'||task.archived||task.provider!=='codex'||!workspace())return
+    const key=task.key
+    if(!control){
+      attachment='正在检查原窗口是否支持本轮补充…'
+      permit()
+    }
+    const same=()=>current(gen)&&!job&&task?.key===key&&task.status==='running'
+    try{
+      const c=await api('attach',{key,nonce:caps.nonce})
+      if(!same())return
+      attachment=''
+      setControl(c)
+    }catch(e){
+      if(!same())return
+      setControl(null)
+      attachment=e.message||'暂时无法接入此会话。'
+      permit()
+    }
+    if(same())attachTimer=setTimeout(()=>connect(gen),12000)
+  }
+  function chooseTiming(next){
+    if(!turnInput()||sending||!(next==='steer'?control.canSteer:control.canQueue))return
+    timing=next
+    updateButton()
+    input.focus()
+  }
+  function turnOptions(){
+    const liveMode=turnInput(),now=liveMode&&timing==='steer'
+    show('turnModes',liveMode)
+    show('runControls',!now)
+    show('draftWarning',changedTurn())
+    $('keepDraft').textContent=liveMode?'在当前轮使用':'转为下一轮草稿'
+    input.placeholder=now?'补充背景、修改要求或提醒注意事项…':liveMode?'本轮成功后，把这条要求作为下一轮发送…':
+      task?'继续这段对话…':'输入任务内容，也可以点麦克风听写…'
+    input.setAttribute('aria-label',now?'补充任务描述':liveMode?'下一轮任务描述':'任务内容')
+    if(!liveMode)return false
+    const ide=control.origin==='ide'
+    for(const [id,action,can] of [['steerMode','steer',control.canSteer],['queueMode','enqueue',control.canQueue]]){
+      show(id,can)
+      $(id).disabled=sending
+      $(id).setAttribute('aria-pressed',String(timing===action))
+    }
+    $('turnHint').textContent=now?(ide?'发送到正在运行的 IDE 会话':'直接交给当前任务处理'):
+      control.canSteer?'本轮成功后按顺序发送':'此客户端仅支持下一轮发送'
+    return now
   }
   function updateButton(){
     if(!engine())return
     const base=engine()
-    const problem=workspace()?.error||(!workspace()?'请先选择已登记的项目。':'')||base.reason
+    const now=turnOptions()
+    const model=base.models.find(m=>m.id===$('runModel').value)
+    const blocked=pictures.update(now?control.images:!turnInput()&&base.interactive&&model?.images,sending)
+    const problem=now?'':workspace()?.error||(!workspace()?'请先选择已登记的项目。':'')||base.reason
     show('engineWarning',!!problem)
     $('engineWarning').querySelector('span').textContent=problem||''
     show('copyLogin',!!base.login&&problem===base.reason)
-    show('checkEngine',!base.ready)
+    show('checkEngine',!base.ready&&!now)
     const safety=$('runAccess').value==='workspace-write'?'本轮可修改所选项目的文件':
       provider==='gemini'?'使用 Antigravity 规划模式':'本轮只读'
     const tier=$('runSpeed').value==='inherit'?task?.speed||job?.speed:$('runSpeed').value
     const speed=['fast','ultrafast'].includes(tier)?' · 快速模式会增加用量':''
-    $('runHint').textContent=safety+speed
-    $('submitPrompt').disabled=!!problem||!base.ready||!input.value.trim()||sending||active()||!!lockReason()
-    $('submitPrompt').querySelector('span').textContent=sending?'发送中…':task?'继续对话':'发送任务'
+    $('runHint').textContent=now?(control.origin==='ide'?'沿用原 IDE 的模型和权限，可超出项目范围':
+      [job.model,job.effort,speeds[job.speed],job.access==='workspace-write'?'项目内编辑':'只读'].filter(Boolean).join(' · ')):
+      (turnInput()?safety.replace('本轮','下一轮'):safety)+speed
+    $('submitPrompt').disabled=blocked||!!problem||(!now&&!base.ready)||!input.value.trim()||sending||changedTurn()||(active()&&!turnInput())||!!lockReason()
+    $('submitPrompt').querySelector('span').textContent=sending?'发送中…':now?'发送补充':turnInput()?'加入队列':task?'继续对话':'发送任务'
     input.readOnly=sending
     $('speak').disabled=sending
     $('promptSize').textContent=input.value.length>2000?input.value.length.toLocaleString()+' / 32,000':'Ctrl / ⌘ + Enter'
@@ -268,18 +413,32 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
 
   function drawMessages(id,items,append=false){
     const holder=$(id)
-    const parts=items.map(m=>{
+    const render=m=>{
       const el=row(m,provider)
       copyMap.set(el,m.text)
+      rendered.set(el,m)
       return el
-    })
-    if(append)holder.prepend(...parts)
-    else holder.replaceChildren(...parts)
+    }
+    if(append){holder.prepend(...items.map(render));return}
+    // Leave earlier messages and text selections alone during streaming.
+    let index=0
+    while(index<items.length&&index<holder.children.length){
+      const prior=rendered.get(holder.children[index]),m=items[index]
+      if(!prior||prior.text!==m.text||prior.at!==m.at||prior.kind!==m.kind||
+          prior.streaming!==m.streaming||prior.imageCount!==m.imageCount)break
+      index++
+    }
+    while(holder.children.length>index)holder.lastElementChild.remove()
+    holder.append(...items.slice(index).map(render))
   }
   function bottom(){
+    show('jumpLatest',false)
     log.scrollTop=log.scrollHeight
     requestAnimationFrame(()=>{if(dialog.open)log.scrollTop=log.scrollHeight})
   }
+  log.addEventListener('scroll',()=>{
+    show('jumpLatest',mode!=='recent'&&!!mode&&log.scrollHeight-log.clientHeight-log.scrollTop>140)
+  },{passive:true})
   async function readPage(more=false){
     if(!task||loading)return
     const gen=generation
@@ -359,6 +518,7 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
       note('studioLock','正在检查能否继续此会话…')
       if(await detect(gen)){
         setup()
+        connect(gen)
         if(!input.value&&history.length)bottom()
       }
     }
@@ -374,29 +534,69 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
     note('historyNote','正在读取本轮输出…')
     if(!await detect(gen))return
     await poll(gen,0)
+    if(current(gen)&&active()&&job.parentKey&&task)await loadPrior(gen)
+  }
+  async function loadPrior(gen){
+    // A resumed job already mirrors its web turns. Prepend only the portion
+    // before the first prompt in this job, then use normal cursor pagination.
+    const key=task.key,started=job.startedAt,id=job.id
+    try{
+      const chunk=await api('history',{key,limit:60})
+      if(!current(gen)||job?.id!==id||history.length||!live.length)return
+      const atBottom=log.scrollHeight-log.scrollTop-log.clientHeight<70
+      const oldHeight=log.scrollHeight
+      const i=chunk.messages.findIndex(m=>m.role==='user'&&m.text===live[0].text&&(!m.at||m.at>=started-1))
+      history=i>=0?chunk.messages.slice(0,i):chunk.messages.filter(m=>m.at&&m.at<started)
+      cursor=chunk.cursor
+      partial=chunk.partial
+      drawMessages('olderText',history)
+      show('earlier',!!cursor)
+      if(atBottom)bottom()
+      else log.scrollTop+=log.scrollHeight-oldHeight
+    }catch{
+      if(current(gen))note('historyNote','暂未加载前面的对话，当前任务仍会继续。')
+    }
   }
   function showJob(result){
     const follow=!live.length||log.scrollHeight-log.scrollTop-log.clientHeight<70
+    const linked=result.key&&result.key!==job?.key
+    if(active()&&result.status!=='running'){
+      saveDraft()
+      moveDraft(job.id,result.key)
+      voice.stop()
+    }
     job=result
     const running=active()
+    show('startAt',false)
+    if(linked&&running&&!taskByKey(job.key))refresh()
+    if(result.control)setControl(result.control)
+    if(!running){
+      show('composer',false)
+      show('turnModes',false)
+      show('runControls',true)
+      show('draftWarning',false)
+    }
     show('studioRunLine',true)
     show('stopWeb',running&&!job.stopping)
     show('studioSave',!running)
     if(!running)stopConfirm=false
     $('stopWeb').textContent=stopConfirm?'确认停止本轮':'停止本轮'
-    const cost=job.tokens==null?'':' · '+compact(job.tokens)+' Token'
-    const status=job.stopping&&running?'正在停止…':running?'正在处理，关闭窗口后仍会继续':STATES[job.status]
-    $('runState').textContent=status+cost
+    const scope=job.provider==='codex'&&engine()?.interactive?'会话累计 ':''
+    const cost=job.tokens==null?'':' · '+scope+compact(job.tokens)+' Token'
+    const status=job.stopping&&running?'正在停止…':running?job.phase||'正在处理':STATES[job.status]
+    $('runState').textContent=(job.round>1?'第 '+job.round+' 轮 · ':'')+status+cost
+    $('runState').title=running?'关闭窗口后任务仍会继续':''
     $('studioRunLine').dataset.status=job.status
-    note('studioError',job.error||job.notice||'')
+    note('studioError',[deliveryError,job.error||job.notice].filter(Boolean).join(' '))
     if(job.partial)note('historyNote','部分实时消息较大，请在任务结束后查看完整对话。')
     if(job.messages){
       live=job.messages
       drawMessages('liveText',live)
     }
     if(follow)bottom()
+    else if(log.scrollHeight-log.scrollTop-log.clientHeight>140)show('jumpLatest',true)
   }
-  function schedule(gen,delay=1200){
+  function schedule(gen,delay=750){
     clearTimeout(timeout)
     timeout=setTimeout(()=>poll(gen,job?.revision||0),delay)
   }
@@ -407,7 +607,7 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
       const result=await api('output',{id:job.id,nonce:caps.nonce,revision})
       if(!current(gen))return
       if(!revision)note('historyNote','')
-      if(result.revision>=job.revision)showJob(result)
+      if(result.revision>job.revision||!revision)showJob(result)
       if(active())schedule(gen)
       else await afterTurn(gen)
     }catch(e){
@@ -443,13 +643,80 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
     }
     bottom()
   }
+  async function interact(action,details,id=requestId()){
+    const gen=generation,c=control
+    if(!c)throw Error('会话已更新，请重新查看。')
+    const result=await api('interact',{subject:c.subject,turn:c.turn,nonce:caps.nonce,id,action,...details})
+    if(!current(gen))return
+    if(c.origin==='web'&&job){
+      try{
+        const next=await api('output',{nonce:caps.nonce,id:job.id,revision:0})
+        if(current(gen)&&next.revision>=job.revision){
+          showJob(next)
+          if(active())schedule(gen)
+          else await afterTurn(gen)
+        }
+      }catch{
+        if(current(gen)&&active())schedule(gen)
+      }
+    }else if(c.origin==='ide'){
+      refresh()
+      if(current(gen)&&task?.key===c.subject)readPage()
+    }
+    return result
+  }
+  async function supplement(options){
+    const gen=generation,action=timing,c=control,key=draftKey()
+    const images=pictures.current()
+    const extra={prompt:input.value,...(action==='enqueue'?options:pictures.payload())}
+    const signature=JSON.stringify([action,c.turn,extra])
+    voice.stop()
+    saveDraft()
+    const draft=drafts.get(key)
+    if(!draft)return
+    if(draft.signature!==signature)Object.assign(draft,{signature,id:requestId()})
+    sending=true
+    deliveryError=''
+    updateButton()
+    note('studioError','')
+    try{
+      const ack=await interact(action,extra,draft.id)
+      pictures.sent(images)
+      for(const [k,v] of drafts)if(v===draft)drafts.delete(k)
+      if(!current(gen)||!ack)return
+      if(input.value===extra.prompt){
+        input.value='';draftTurn=''
+      }
+      if(action==='enqueue'){
+        $('runAccess').value='read-only'
+        toast('已加入队列 · '+ack.count+' 条待发送')
+      }else toast('客户端已收到本轮补充')
+    }catch(e){
+      if(!current(gen))return
+      if(c.origin==='ide'&&e.status===409)connect(gen)
+      input.value=extra.prompt
+      draftTurn=c.turn
+      deliveryError=e.status?e.message:'没有收到确认，请先核对对话，避免重复发送。'
+      note('studioError',deliveryError)
+    }finally{
+      if(current(gen)){
+        sending=false
+        updateButton()
+        if(!form.hidden)input.focus({preventScroll:true})
+      }
+    }
+  }
   async function submit(){
-    if(sending||active()||form.hidden||!caps||$('submitPrompt').disabled||lockReason())return
+    if(sending||form.hidden||!caps||$('submitPrompt').disabled||lockReason()||changedTurn())return
+    if(turnInput())return supplement({model:$('runModel').value,effort:$('runEffort').value,
+      speed:$('runSpeed').value,access:$('runAccess').value})
+    if(active())return
     const gen=generation
     const prompt=input.value
     const options={provider,project,model:$('runModel').value,effort:$('runEffort').value,
       speed:$('runSpeed').value,access:$('runAccess').value}
-    const requestBody={...options,key:task?.key||'',prompt}
+    const images=pictures.current()
+    const requestBody={...options,key:task?.key||'',prompt,...pictures.payload()}
     const signature=JSON.stringify(requestBody)
     // Capture the exact submitted draft before the network request. Preserve
     // its request id across close/reopen if delivery is uncertain.
@@ -458,7 +725,7 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
     const draft=drafts.get(target)
     if(!draft)return
     if(draft.signature!==signature){
-      const id=Array.from(crypto.getRandomValues(new Uint8Array(16)),n=>n.toString(16).padStart(2,'0')).join('')
+      const id=requestId()
       Object.assign(draft,{signature,id})
     }
     voice.stop();sending=true
@@ -468,10 +735,12 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
     controls.forEach(x=>x.disabled=true)
     try{
       const sent=await api('send',{...requestBody,id:draft.id,nonce:caps.nonce})
+      pictures.sent(images)
       retain(options)
       if(drafts.get(target)===draft)drafts.delete(target)
       if(!current(gen)){refresh();return}
       input.value=''
+      draftTurn=''
       sending=false
       if(live.length){
         drawMessages('olderText',[...history,...live])
@@ -505,6 +774,7 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
     const gen=generation
     if(!stopConfirm){
       stopConfirm=true
+      confirmTurn=control?.turn
       $('stopWeb').textContent='确认停止本轮'
       clearTimeout(loadTimer)
       loadTimer=setTimeout(()=>{stopConfirm=false;$('stopWeb').textContent='停止本轮'},4600)
@@ -512,14 +782,20 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
     }
     stopConfirm=false
     try{
-      const result=await api('stop',{id:job.id,nonce:caps.nonce,revision:job.revision})
+      const result=await api('stop',{id:job.id,nonce:caps.nonce,revision:job.revision,turn:confirmTurn})
       if(!current(gen))return
       if(result.revision>=job.revision)showJob(result)
       schedule(gen,400)
     }catch(e){if(current(gen))trouble(e)}
   }
   form.addEventListener('submit',e=>{e.preventDefault();e.stopPropagation();submit()})
-  input.addEventListener('input',()=>updateButton())
+  input.addEventListener('input',()=>{
+    if(deliveryError){deliveryError='';note('studioError',job?.error||job?.notice||'')}
+    if(!input.value.trim()&&!pictures.current())draftTurn=''
+    else if(!draftTurn&&turnInput())draftTurn=control.turn
+    saveDraft()
+    updateButton()
+  })
   input.addEventListener('keydown',e=>{
     if(e.key==='Enter'&&(e.metaKey||e.ctrlKey)&&!e.isComposing&&!e.repeat){
       e.preventDefault();submit()
@@ -536,6 +812,9 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
     e.stopPropagation()
     const d=b.dataset
     if(b.id==='studioClose')dialog.close()
+    else if(b.id==='jumpLatest')bottom()
+    else if(d.timing)chooseTiming(d.timing)
+    else if(b.id==='keepDraft'){draftTurn=turnInput()?control.turn:'';drafts.delete(draftKey());saveDraft();updateButton();input.focus()}
     else if(b.id==='studioNew')compose(mode==='recent'?'':project)
     else if(b.id==='studioRecords')recent()
     else if(b.id==='studioSave')saveAll()
@@ -543,8 +822,21 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
     else if(b.id==='stopWeb')stop()
     else if(b.id==='runHistory'&&task)conversation(task)
     else if(d.copyLine!=null)copy(copyMap.get(b.closest('article')))
+    else if(d.copyCode!=null)copy(b.nextElementSibling.querySelector('code').textContent)
+    else if(d.quote&&!form.hidden&&!sending){
+      const message=copyMap.get(b.closest('article'))
+      const text=d.quote==='quote'?message.split('\n').map(s=>'> '+s).join('\n')+'\n\n':message
+      const prefix=input.value.trim()?input.value+'\n\n':''
+      if(text.length+prefix.length>input.maxLength)return toast('这段内容较长，请复制需要的部分。')
+      voice.stop()
+      input.value=prefix+text
+      input.dispatchEvent(new Event('input'))
+      input.focus()
+      input.setSelectionRange(input.value.length,input.value.length)
+      input.scrollTop=input.scrollHeight
+    }
     else if(d.job)viewJob(d.job)
-    else if(d.engine&&provider!==d.engine&&!sending){
+    else if(d.engine&&mode==='new'&&provider!==d.engine&&!sending){
       saveDraft();provider=d.engine;setup()
     }else if(b.id==='copyLogin'&&engine()?.login){
       copy(engine().login)

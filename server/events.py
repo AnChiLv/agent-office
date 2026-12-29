@@ -47,6 +47,7 @@ class Transcript:
     def __init__(self, provider, key, prompt):
         self.provider = provider
         self.task = key
+        self.session_id = ""
         self.tokens = None
         self.notice = ""
         self.problem = ""
@@ -57,10 +58,18 @@ class Transcript:
         self._size = 0
         self._step = None
         self._delta = ""
+        self._delta_kind = "progress"
         self._infer_last = False
         self.add("prompt", prompt)
 
-    def add(self, kind, text):
+    def advance(self, prompt):
+        self.finished = self.failed = self._infer_last = False
+        self.tokens = self._step = None
+        self._delta = self.notice = self.problem = ""
+        self._delta_kind = "progress"
+        self.add("prompt", prompt)
+
+    def add(self, kind, text, images=0):
         if not isinstance(text, str) or not text.strip():
             return
         body = clean_text(text, user=kind == "prompt")
@@ -72,6 +81,8 @@ class Transcript:
                 return
         row = dict(role="user" if kind == "prompt" else "assistant",
                    text=body, at=int(time.time()), kind=kind)
+        if images:
+            row["imageCount"] = images
         self.messages.append(row)
         self._size += len(body)
         while (self._size > LIVE_CHARS or len(self.messages) > 512) and len(self.messages) > 1:
@@ -87,9 +98,13 @@ class Transcript:
             self.problem = "客户端返回了不同的会话编号，已中止本轮。请核对原会话。"
             raise ValueError("session mismatch")
         self.task = key
+        self.session_id = sid
 
     def answered(self):
-        return any(m["kind"] == "answer" for m in self.messages)
+        for message in reversed(self.messages):
+            if message["kind"] in ("answer", "prompt"):
+                return message["kind"] == "answer"
+        return False
 
     def consume(self, event):
         if event is None:
@@ -176,5 +191,5 @@ class Transcript:
         if self._delta:
             text = clean_text(self._delta)
             if text:
-                rows.append(dict(role="assistant", kind="progress", text=text, at=None))
+                rows.append(dict(role="assistant", kind=self._delta_kind, text=text, at=None, streaming=True))
         return rows

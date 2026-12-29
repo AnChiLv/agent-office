@@ -33,6 +33,25 @@ office_active() {
   state=$(systemctl --user is-active "$unit" 2>/dev/null || true)
   [[ "$state" == active || "$state" == activating ]]
 }
+check_before_restart() {
+  if ! office_active; then return; fi
+  "$python_bin" - "$address/api/office" <<'PY'
+import json
+import sys
+from urllib.request import build_opener, ProxyHandler, Request
+
+request = Request(sys.argv[1], headers={"X-Agent-Office": "1"})
+try:
+    with build_opener(ProxyHandler({})).open(request, timeout=8) as response:
+        runs = json.load(response).get("runs", [])
+except (OSError, ValueError):
+    raise SystemExit("无法核实网页任务，暂未重启。可用 ./office status 检查服务。")
+active = sum(r.get("status") == "running" for r in runs)
+pending = sum(r.get("pendingCount", 0) for r in runs)
+if active or pending:
+    raise SystemExit(f"仍有 {active} 项网页任务进行中，{pending} 条消息待发送。请先在网页核对，暂未重启。")
+PY
+}
 stop_office() {
   if office_active; then
     systemctl --user stop "$unit" || true
@@ -77,6 +96,7 @@ case "${1:-start}" in
     stop_office
     echo 'Agent Office 已停止。' ;;
   restart)
+    check_before_restart
     stop_office
     start_office ;;
   status)

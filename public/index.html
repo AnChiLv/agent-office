@@ -123,6 +123,7 @@
           <div id="studioContext"></div>
         </div>
         <div class="studio-tools">
+          <button id="studioNote" type="button" class="iconBtn" title="任务备注" aria-label="任务备注" hidden><svg class="ico"><use href="/icons.svg#file-text"></use></svg></button>
           <button id="studioRecords" type="button" class="iconBtn" title="最近网页任务" aria-label="最近网页任务"><svg class="ico"><use href="/icons.svg#history"></use></svg></button>
           <button id="studioSave" type="button" class="iconBtn" title="导出完整对话文本" aria-label="导出完整对话文本"><svg class="ico"><use href="/icons.svg#download"></use></svg></button>
           <button id="studioNew" type="button" class="iconBtn" title="新建独立任务" aria-label="新建独立任务"><svg class="ico"><use href="/icons.svg#square-pen"></use></svg></button>
@@ -138,12 +139,27 @@
       </div>
       <div id="studioRunLine" hidden>
         <span role="status" id="runState"></span>
+        <button type="button" class="turn-pill" id="turnPlan" hidden></button>
+        <button type="button" class="turn-pill" id="turnQueue" hidden></button>
+        <button type="button" class="turn-pill" id="turnAsk" hidden></button>
         <button type="button" class="subtle-link" id="runHistory" hidden>查看整段对话</button>
         <button type="button" id="stopWeb" hidden>停止本轮</button>
       </div>
+      <button type="button" class="subtle-link" id="jumpLatest" hidden>回到最新消息 ↓</button>
       <div id="studioError" role="alert" hidden></div>
       <div id="studioLock" class="studio-note" hidden></div>
       <form id="composer" autocomplete="off" hidden>
+        <div id="turnModes" hidden>
+          <div role="group" aria-label="补充发送时机">
+            <button type="button" id="steerMode" data-timing="steer">本轮补充</button>
+            <button type="button" id="queueMode" data-timing="enqueue">排到下一轮</button>
+          </div>
+          <span id="turnHint"></span>
+        </div>
+        <div id="draftWarning" hidden>
+          <span>轮次已切换，草稿尚未发送。</span>
+          <button class="subtle-link" type="button" id="keepDraft">在当前轮使用</button>
+        </div>
         <div id="startAt">
           <div class="studio-roles" role="group" aria-label="选择角色">
             <button type="button" data-engine="codex"></button>
@@ -155,8 +171,13 @@
         </div>
         <div class="studio-path" id="runPath"></div>
         <div class="compose-box">
+          <div id="imageTray" hidden></div>
           <textarea id="runPrompt" rows="4" maxlength="32000" placeholder="输入任务内容，也可以点麦克风听写…" aria-label="任务内容" spellcheck="false"></textarea>
           <div class="compose-meta">
+            <input type="file" accept="image/png,image/jpeg,image/webp" multiple id="imageFiles" hidden>
+            <button type="button" id="attachImages" class="iconBtn" title="附图 · 可粘贴或拖入 PNG、JPEG、WebP" aria-label="添加图片" hidden>
+              <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"></rect><circle cx="8.5" cy="8.5" r="1.5"></circle><path d="m21 15-5-5L5 21"></path></svg>
+            </button>
             <button type="button" id="speak" class="iconBtn" title="语音输入" aria-label="语音输入"><svg class="ico"><use href="/icons.svg#mic"></use></svg></button>
             <span id="voiceLabel">普通话听写</span>
             <span id="promptSize"></span>
@@ -180,6 +201,14 @@
         </div>
       </form>
     </div>
+  </dialog>
+  <dialog id="turnPanel" aria-labelledby="turnTitle">
+    <div class="dialog-head">
+      <h2 id="turnTitle"></h2>
+      <button type="button" id="turnClose" class="iconBtn" aria-label="关闭面板"><svg class="ico"><use href="/icons.svg#x"></use></svg></button>
+    </div>
+    <div id="turnContents"></div>
+    <div id="turnProblem" role="alert" hidden></div>
   </dialog>
   <noscript>请开启 JavaScript 来查看本地办公室。</noscript>
 </body>

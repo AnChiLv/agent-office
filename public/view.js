@@ -171,6 +171,10 @@ export function tokenBreakdown(t) {
 }
 
 export function details(t,data,expandedReply=false,work=null) {
+  const owned=data.runs?.find(r=>r.status==='running'&&r.key===t.key)
+  const canContinue=data.canCompose&&!t.parent&&!t.archived&&t.branchKind==='main'
+  const chatLabel=owned?.needsInput?'回答问题并继续任务':owned?'查看对话与补充要求':
+    !canContinue?'查看完整对话':t.status==='running'?(t.provider==='codex'?'查看对话与补充要求':'查看完整对话'):'完整对话与继续任务'
   const parent=t.parent&&(data.map.get(t.parent)||data.map.get(t.root))
   const kids=data.direct.get(t.key)||[]
   const team=data.children.get(t.key)||[]
@@ -200,7 +204,8 @@ export function details(t,data,expandedReply=false,work=null) {
         ${t.hasReply?`<button class="subtle-link" data-action="reply" aria-expanded="${expandedReply}">${icon('file-text')}${expandedReply?'收起最近回复':'展开最近回复'}${icon(expandedReply?'chevron-up':'chevron-down')}</button>`:''}
         <div id="reply" ${expandedReply?'':'hidden'}></div>
       </div>
-      <button type="button" class="open-conversation" data-conversation="${t.key}">${icon('messages-square')}${data.canCompose&&!t.parent&&!t.archived?'完整对话与继续任务':'查看完整对话'}${icon('arrow-right')}</button>
+      ${t.description?`<section class="task-description"><div class="line-title"><h3>任务备注</h3><small>仅本地可见</small></div><p>${html(t.description)}</p></section>`:''}
+      <button type="button" class="open-conversation" data-conversation="${t.key}">${icon('messages-square')}${chatLabel}${owned?.pendingCount?' · 排队 '+owned.pendingCount:''}${icon('arrow-right')}</button>
       <div class="detail-shortcuts">
         <button class="subtle-link" data-locate="${t.key}">${icon('locate-fixed')}定位到办公室</button>
         ${reviewButton(t,work?.isReviewed(t))}
@@ -233,6 +238,8 @@ export function editForm(t,rooms) {
     <form class="modal-body stacked" id="editForm" data-asof="${t.updatedAt}">
       <label>任务标题<input name="title" autocomplete="off" maxlength="100" value="${html(t.originalTitle?t.title:'')}" placeholder="${html(t.originalTitle||t.title)}"></label>
       ${t.parent?'<p class="hint">项目跟随主任务，请在主任务中修改分组。</p>':`<label>所属项目<input list="projectNames" name="project" maxlength="60" value="${html(t.originalProject?t.project:'')}" placeholder="${html(t.originalProject||t.project)}" autocomplete="off"></label><datalist id="projectNames">${rooms.map(r=>option(r.name,r.name,null)).join('')}</datalist>`}
+      <label>任务备注<textarea name="description" rows="3" maxlength="2000" placeholder="记录任务背景、验收标准或待办…">${html(t.description||'')}</textarea></label>
+      <p class="hint">备注跨轮保留，可搜索，仅当前账户可见。不会发给模型。</p>
       <label>本轮简报<textarea name="brief" rows="3" maxlength="240" placeholder="自动摘录最近回复">${html(t.customBrief?t.summary:'')}</textarea></label>
       <p class="hint">项目可选已有名称，也可直接输入新名称。留空恢复自动识别。简报在下一轮更新后自动失效，原始会话保持不变。</p>
       <div class="form-actions"><button type="button" data-action="close" class="btn">取消</button><button class="btn primary" type="submit">保存</button></div>

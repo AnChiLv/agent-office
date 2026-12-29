@@ -36,7 +36,7 @@ function saveOptions(){
 }
 function toast(message){
   const el=$('toast')
-  const parent=$('modal').open?$('modal'):$('studio').open?$('studio'):$('drawer').open?$('drawer'):$('officePocket').open?$('officePocket'):document.body
+  const parent=$('modal').open?$('modal'):$('turnPanel').open?$('turnPanel'):$('studio').open?$('studio'):$('drawer').open?$('drawer'):$('officePocket').open?$('officePocket'):document.body
   parent.appendChild(el)
   el.textContent=message
   el.hidden=false
@@ -65,7 +65,7 @@ async function api(path,body){
   if(key)headers.Authorization='Bearer '+key
   if(body)headers['Content-Type']='application/json'
   const ctrl=new AbortController()
-  const timeout=setTimeout(()=>ctrl.abort(),path.startsWith('composer')||path==='send'?25000:15000)
+  const timeout=setTimeout(()=>ctrl.abort(),path.startsWith('composer')||['send','interact'].includes(path)?25000:15000)
   try{
     const res=await fetch('/api/'+path,{method:body?'POST':'GET',cache:'no-store',headers,
       body:body?JSON.stringify(body):undefined,signal:ctrl.signal})
@@ -129,6 +129,7 @@ async function load(force=false,quiet=false){
     const changed=!snapshot || JSON.stringify(snapshot.tasks)!==JSON.stringify(next.tasks)
       ||JSON.stringify(snapshot.layout)!==JSON.stringify(next.layout)||snapshot.canCompose!==next.canCompose
     snapshot=next
+    if(data)data.runs=next.runs||[]
     work.observe(next)
     lastSync=next.updatedAt
     warning=''
@@ -197,6 +198,7 @@ function refreshView(){
   data=decorate(snapshot.tasks,filters.archive,pins)
   data.layout=snapshot.layout
   data.canCompose=!!snapshot.canCompose
+  data.runs=snapshot.runs||[]
   if(filters.project&&!data.rooms.some(r=>r.name===filters.project))filters.project=''
   visible('overview',currentView==='office')
   visible('tasks',currentView==='tasks')
@@ -426,7 +428,7 @@ async function clipboard(value){
     const a=document.createElement('textarea')
     a.value=value;a.setAttribute('readonly','')
     a.style.cssText='position:fixed;top:0;left:0;opacity:0;'
-    const p=$('modal').open?$('modal'):$('studio').open?$('studio'):$('drawer').open?$('drawer'):document.body
+    const p=$('modal').open?$('modal'):$('turnPanel').open?$('turnPanel'):$('studio').open?$('studio'):$('drawer').open?$('drawer'):document.body
     p.appendChild(a);a.focus();a.select()
     let copied=false
     try{copied=document.execCommand('copy')}catch{}

@@ -210,6 +210,8 @@ class Library:
                     task["originalProject"] = task["project"]
                     task["project"] = plain(label["project"], 75)
                     task["projectReason"] = "手动设置"
+                if label.get("description"):
+                    task["description"] = plain(label["description"], 2000, multiline=True)
                 if label.get("brief") and label.get("asOf") == task["updatedAt"]:
                     task["summary"] = plain(label["brief"], 280)
                     task["customBrief"] = True
@@ -260,7 +262,7 @@ class Library:
                 raise ValueError("请检查简报对应的更新时间")
             values = values.copy()
             as_of = values.pop("asOf")
-        if not values or not set(values).issubset({"project", "title", "brief"}):
+        if not values or not set(values).issubset({"project", "title", "brief", "description"}):
             raise ValueError("请检查修改内容")
         with self.lock:
             # Edits can span multiple live updates. Never attach a brief to
@@ -276,13 +278,13 @@ class Library:
             if task["parent"] and "project" in values:
                 raise ValueError("请在主任务中修改项目")
             label = self._labels.get(key, {}).copy()
-            for field, limit in (("project", 60), ("title", 100), ("brief", 240)):
+            for field, limit in (("project", 60), ("title", 100), ("brief", 240), ("description", 2000)):
                 if field not in values:
                     continue
                 v = values[field]
                 if not isinstance(v, str) or len(v) > limit:
                     raise ValueError("内容过长或格式无效")
-                v = plain(v, limit)
+                v = plain(v, limit, multiline=field == "description")
                 if v:
                     label[field] = v
                 else:

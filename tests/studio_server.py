@@ -16,6 +16,8 @@ from server.library import Library
 def fixture(home):
     state = app.state_folder(home)
     fake_clients.install(home)
+    if "--live" in sys.argv:
+        (home / "live-client").touch()
     for project, path, label in (("Atlas", "star-map", "星图实验室"), ("Album", "album", "拾光相册"),
                                  ("旅行手册", "guide", "旅行手册")):
         folder = home / path

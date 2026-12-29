@@ -33,7 +33,7 @@ Sending is off by default. Register existing directories that you own and trust.
 
 Registered primary projects with sessions appear on the first floor. Other projects are grouped under `其他`. Without matching primary projects, rooms are displayed side by side. Newly registered empty folders can receive tasks via `新任务` at the top.
 
-Sign in to Codex CLI or Antigravity CLI directly on the server. Sending uses your existing model account and may incur charges. Codex offers the speed and effort levels advertised in its local cache. Resumed Codex threads retain their service tier. The Gemini role uses Antigravity's advertised Gemini models. Legacy Gemini CLI sessions are read-only in this app.
+Sign in to Codex CLI or Antigravity CLI directly on the server. Sending uses your existing model account and may incur charges. Codex offers the speed and effort levels advertised in its local cache. Interactive Codex runs can inherit or override the speed for the next turn. Older clients inherit the existing tier. The Gemini role uses Antigravity's advertised Gemini models. Legacy Gemini CLI sessions are read-only in this app.
 
 ## Find your way around
 
@@ -45,8 +45,14 @@ Sign in to Codex CLI or Antigravity CLI directly on the server. Sending uses you
 | 新任务 | Choose a workspace, client, model, speed, effort and access mode |
 | 完整对话与继续任务 | Read or export the public conversation and resume eligible main threads |
 | 最近网页任务 | Reopen a web run after closing the window or reloading the browser |
+| 本轮补充 | Add context to the current Codex turn. Compatible web runs accept pasted images. A loaded IDE turn keeps its existing permissions |
+| 排到下一轮 | Queue a text follow-up for a web task. Reorder, edit or withdraw messages in 待发送. Stopping or failure pauses delivery |
+| 任务备注 | Save a searchable local note without sending it to a model |
+| 回答问题 | Answer a non-secret request from a web Codex task |
 | 停止本轮 | Interrupt the selected web run after confirmation |
 
 Project editing must be enabled at registration and explicitly selected each turn. Voice dictation is for Mandarin and only fills the current draft. Browser support varies. The app requests separate consent before using a potentially networked speech service.
+
+Queued messages live in service memory until sent, removed or evicted with the recent job. A restart clears the queue. Drafts and unsent pictures live only in the open browser page. See [live input](tasks.md) for client support and limits.
 
 Keep the port private. Restarting or stopping the service interrupts its own web runs. Do not share session screenshots, login output or the private files under `~/.local/state/agent-office/`. The repository includes only synthetic examples. See [security notes](../SECURITY.md) and the [main guide](../README.md).
