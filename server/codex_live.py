@@ -184,6 +184,8 @@ class LiveClient:
         if rid not in ("hello", "profile", "thread", "turn"):
             return
         if "error" in event:
+            if rid == "turn":
+                self.job.delivery_unknown = False
             desc = str(event["error"])
             self.t.problem = error_detail(desc) or ("会话正由其他客户端使用，请回到原窗口。"
                                                     if "lock" in desc.lower() or "already" in desc.lower() else
@@ -219,6 +221,8 @@ class LiveClient:
             self.t.identify(sid)
             self.thread_id = sid
             self.job.phase = "正在启动本轮"
+            if self.job.dispatch is not None:
+                self.job.delivery_unknown = True
             self.send("turn/start", dict(**self.turn, threadId=sid,
                       clientUserMessageId=client_id(self.job.turn)), "turn")
             self.turn = {}
@@ -228,6 +232,7 @@ class LiveClient:
             if not isinstance(tid, str) or not tid:
                 raise ValueError("missing turn")
             self.turn_id = tid
+            self.job.confirm_dispatch()
             self.job.phase = "正在处理"
 
     def _request(self, item, method, params):

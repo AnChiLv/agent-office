@@ -20,7 +20,7 @@ export function createAttachments({key,changed,toast}){
   const box=$('runPrompt').closest('.compose-box'),tray=$('imageTray')
   const files=$('imageFiles'),button=$('attachImages')
   const drafts=new Map()
-  let active=false,blocked=false,loading=false,generation=0,shown=null,last=''
+  let active=false,blocked=false,loading=false,generation=0,shown=null,last='',route='',picker=null
   function current(){return drafts.get(key())}
   function paint(){
     const entries=current(),flags=[active,blocked,loading].join()
@@ -70,7 +70,14 @@ export function createAttachments({key,changed,toast}){
       if(gen===generation){loading=false;changed()}
     }
   }
-  function update(enabled,sending){
+  function update(enabled,sending,nextRoute){
+    // Draft storage can span several turns of a job. A pending file read or
+    // native picker belongs only to the exact turn and mode where it began.
+    if(route!==nextRoute||active!==!!enabled||blocked!==!!sending){
+      generation++
+      loading=false
+    }
+    route=nextRoute
     active=!!enabled
     blocked=!!sending
     paint()
@@ -85,9 +92,14 @@ export function createAttachments({key,changed,toast}){
     if(all)drafts.clear()
   }
   button.addEventListener('click',()=>files.click())
+  files.addEventListener('click',()=>{picker=generation})
+  files.addEventListener('cancel',()=>{picker=null})
   files.addEventListener('change',()=>{
+    const stale=picker!==null&&picker!==generation
+    picker=null
     const selected=Array.from(files.files)
     files.value=''
+    if(stale)return toast('输入位置已变化，请重新选择图片。')
     add(selected)
   })
   box.addEventListener('paste',e=>{

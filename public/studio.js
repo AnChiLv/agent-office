@@ -64,9 +64,9 @@ function row(m,p){
 export function createStudio({api,toast,copy,getSnapshot,refresh}){
   const dialog=$('studio'),form=$('composer'),input=$('runPrompt'),log=$('studioLog')
   const voice=attachVoice({input,button:$('speak'),hint:$('voiceNote')})
-  const panel=createTurnPanel({interact,toast,copy,saveNote,stopVoice:voice.stop,
+  const panel=createTurnPanel({interact,toast,copy,saveNote,insertDraft,stopVoice:voice.stop,
     loadChanges:c=>api('changes',{id:c.subject,turn:c.turn,nonce:caps.nonce})})
-  let control=null,timing='',draftTurn='',attachTimer,attachment='',stage='',confirmTurn=''
+  let control=null,timing='',draftContext=null,attachTimer,attachment='',stage='',confirmTurn=''
   let deliveryError=''
   let generation=0,mode='',task=null,project='',provider='',caps=null,job=null
   let cursor=null,history=[],partial=false,live=[],loading=false,sending=false,stopConfirm=false
@@ -80,28 +80,60 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
   const workspace=()=>caps?.workspaces.find(x=>x.project===project)
   const engine=()=>caps?.engines[provider]
   const draftKey=()=>active()?'live.'+job.id:job?.key||task?.key||'new.'+project
-  const pictures=createAttachments({key:draftKey,toast,changed:()=>{
-    if(!draftTurn&&turnInput())draftTurn=control.turn
-    saveDraft()
-    updateButton()
-  }})
+  const pictures=createAttachments({key:draftKey,toast,changed:()=>{saveDraft();updateButton()}})
   const runningTarget=()=>active()||mode==='history'&&task?.status==='running'
   const turnInput=()=>!!(control&&!control.question&&(control.canSteer||control.canQueue)&&runningTarget())
-  const changedTurn=()=>!!(mode!=='new'&&(input.value.trim()||pictures.current())&&draftTurn&&
-    (!turnInput()||draftTurn!==control.turn))
-  const noteTarget=()=>taskByKey(job?.key)||task
+  const turnId=c=>c?JSON.stringify([c.origin,c.subject,c.turn,provider,project,workspace()?.path]):''
+  const target=()=>turnInput()?turnId(control):''
+  const action=()=>turnInput()?timing:mode==='new'?'new':'continue'
+  const readOptions=()=>({model:$('runModel').value,effort:$('runEffort').value,
+    speed:$('runSpeed').value,access:$('runAccess').value})
+  const context=()=>({target:target(),action:action(),options:action()==='enqueue'?readOptions():null})
+  function changedTurn(){
+    if(!draftContext||!input.value.trim()&&!pictures.current())return false
+    const d=draftContext
+    return d.target!==target()||d.action!==action()||
+      !!d.options&&(!engine().ready||!!workspace()?.error||JSON.stringify(d.options)!==JSON.stringify(readOptions()))
+  }
+  const noteTarget=()=>snapshot().turnTools?(taskByKey(job?.key)||task):null
   const trouble=e=>note('studioError',e?.name==='AbortError'?'请求超时，请先检查「最近网页任务」再决定是否重试。':
     e?.message==='Failed to fetch'?'本地连接中断，请检查端口转发。':e?.message||'请求失败，请重试。')
-  function saveDraft(){
+  function saveDraft(rebind=false){
     if(form.hidden||sending||!mode)return
-    const key=draftKey()
-    if(!input.value.trim()&&!pictures.current())drafts.delete(key)
-    else if(drafts.get(key)?.text!==input.value)drafts.set(key,{text:input.value,turn:draftTurn})
+    const key=draftKey(),draft=drafts.get(key)
+    if(!input.value.trim()&&!pictures.current()){
+      drafts.delete(key)
+      draftContext=null
+      return
+    }
+    // Editing stale text must not implicitly authorize a different destination.
+    if(!draftContext||rebind)draftContext=context()
+    if(!draft||draft.text!==input.value||draft.context!==draftContext)
+      drafts.set(key,{text:input.value,context:draftContext})
   }
   function restoreDraft(){
     voice.stop()
-    input.value=drafts.get(draftKey())?.text||''
-    draftTurn=drafts.get(draftKey())?.turn||''
+    const draft=drafts.get(draftKey())
+    input.value=draft?.text||''
+    draftContext=draft?.context||null
+    if(turnInput()&&draftContext){
+      if(draftContext.action==='steer'&&control.canSteer)timing='steer'
+      if(draftContext.action==='enqueue'&&control.canQueue){
+        timing='enqueue'
+        $('runAccess').value='read-only'
+        const saved=draftContext.options
+        if(draftContext.target===target()&&engine().ready&&workspace()&&!workspace().error&&
+          engine().models.some(m=>m.id===saved.model)){
+          $('runModel').value=saved.model
+          setModel(saved.effort,saved.speed)
+          $('runSpeed').value=saved.speed
+          if(!$('runSpeed').value)$('runSpeed').selectedIndex=0
+          // Reinstate write access only when the full queued request is still valid.
+          if($('runSpeed').value===saved.speed&&$('runEffort').value===saved.effort&&
+            [...$('runAccess').options].some(o=>o.value===saved.access))$('runAccess').value=saved.access
+        }
+      }
+    }
     updateButton()
   }
   function moveDraft(id,key){
@@ -120,7 +152,7 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
     voice.stop()
     panel.reset()
     pictures.reset()
-    control=null;attachment=timing=draftTurn=stage=confirmTurn=deliveryError=''
+    control=draftContext=null;attachment=timing=stage=confirmTurn=deliveryError=''
     show('turnModes',false);show('draftWarning',false);show('runControls',true);show('jumpLatest',false)
     input.placeholder='输入任务内容，也可以点麦克风听写…'
     input.setAttribute('aria-label','任务内容')
@@ -165,15 +197,22 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
     paintFaces($('studioFace'))
     panel.update(control,noteTarget())
   }
+  function attention(r){
+    if(r.checkDelivery)return '待核对'
+    if(r.needsInput)return '等你答复'
+    if(r.heldCount)return '有暂停项'
+    if(r.pendingCount&&r.status!=='running')return '队列暂停'
+    return ''
+  }
   function sync(next){
     show('newTask',next.canCompose)
     const n=next.runs?.filter(r=>r.status==='running').length||0
-    const waiting=next.runs?.filter(r=>r.status==='running'&&r.needsInput).length||0
+    const waiting=next.runs?.filter(attention).length||0
     show('recentWeb',!!next.runs?.length)
     const count=$('recentWeb').querySelector('b')
-    count.hidden=!n;count.textContent=waiting?'!':n||''
+    count.hidden=!n&&!waiting;count.textContent=waiting?'!':n||''
     count.classList.toggle('pending-answer',!!waiting)
-    $('recentWeb').title='最近网页任务'+(waiting?' · '+waiting+' 个待答复':n?' · '+n+' 进行中':'')
+    $('recentWeb').title='最近网页任务'+(waiting?' · '+waiting+' 项待处理':'')+(n?' · '+n+' 进行中':'')
     $('recentWeb').setAttribute('aria-label',$('recentWeb').title)
     for(const r of next.runs||[])if(r.status!=='running'&&r.id!==job?.id)moveDraft(r.id,r.key)
     if(!dialog.open)return
@@ -204,7 +243,7 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
     const items=snapshot().runs||[]
     $('studioJobs').innerHTML=items.map(r=>`<button type="button" class="job-row" data-job="${html(r.id)}">
       ${avatar(r.provider,34,r.status)}<span><strong>${html(r.title)}</strong><small>${html(caption(r.project))} · ${relativeTime(r.startedAt)}</small></span>
-      <span class="mini-status ${r.status}">${r.needsInput?'等你答复':STATES[r.status]}${r.pendingCount?' · 排队 '+r.pendingCount:''}</span>${icon('chevron-right')}</button>`).join('')
+      <span class="mini-status ${attention(r)?'waiting':r.status}">${attention(r)||STATES[r.status]}${r.pendingCount&&!attention(r)?' · 排队 '+r.pendingCount:''}</span>${icon('chevron-right')}</button>`).join('')
     paintFaces($('studioJobs'))
     show('studioJobs',true)
   }
@@ -303,25 +342,26 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
     if(!caps||mode==='recent'){show('composer',false);return}
     const reason=lockReason(),hidden=form.hidden
     const hide=!!reason||(active()&&!turnInput())
-    if(hide&&!hidden){saveDraft();voice.stop()}
+    if(hide&&!hidden){saveDraft();voice.stop();pictures.update(false,true)}
     note('studioLock',reason)
     show('composer',!hide)
     if(!hide&&hidden)restoreDraft()
     else if(!hide)updateButton()
   }
   function setControl(c){
-    const old=control
     control=c
     if(!c){attachment='';clearTimeout(attachTimer)}
-    const label=c?.turn||''
+    const label=turnId(c)
     const changed=stage!==label
     if(changed){
       stage=label
-      if(old?.turn||draftTurn)voice.stop()
       stopConfirm=false;confirmTurn=''
     }
-    if(changed||!timing||timing==='steer'&&!c?.canSteer||timing==='enqueue'&&!c?.canQueue)
+    if(changed||!timing&&c||timing==='steer'&&!c?.canSteer||timing==='enqueue'&&!c?.canQueue){
+      voice.stop()
+      if(timing==='enqueue')$('runAccess').value='read-only'
       timing=c?.canSteer?'steer':c?.canQueue?'enqueue':''
+    }
     panel.update(c,noteTarget())
     if(!caps)return
     if(changed&&c&&active()){
@@ -329,17 +369,36 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
       setup()
     }else permit()
   }
-  async function saveNote({key,description}){
+  function insertDraft(text){
+    if(form.hidden||sending||!text)return false
+    const prefix=input.value.trim()?input.value+'\n\n':''
+    if(text.length+prefix.length>input.maxLength)return false
+    voice.stop()
+    input.value=prefix+text
+    input.dispatchEvent(new Event('input'))
+    input.setSelectionRange(input.value.length,input.value.length)
+    input.scrollTop=input.scrollHeight
+    return true
+  }
+  async function saveNote({key,description,toDraft}){
     const gen=generation
+    const binding=control?.turn
     const result=await api('edit',{key,description})
     if(!current(gen))return
-    if(task?.key===key)task=result.tasks.find(t=>t.key===key)||task
+    const updated=result.tasks.find(t=>t.key===key)
+    if(task?.key===key)task=updated||task
     await refresh()
-    if(current(gen))panel.update(control,noteTarget())
+    if(!current(gen))return
+    panel.update(control,noteTarget())
+    if(toDraft){
+      if(binding!==control?.turn||noteTarget()?.key!==key||!insertDraft(updated?.description))
+        throw Error('备注已保存。当前输入框不可用、轮次已更新或文字过长，请核对后手动复制。')
+      requestAnimationFrame(()=>{if(current(gen))input.focus()})
+    }
   }
   async function connect(gen){
     clearTimeout(attachTimer)
-    if(!current(gen)||!caps||job||mode!=='history'||task?.status!=='running'||task.parent||
+    if(!current(gen)||!caps||job||!snapshot().turnTools||mode!=='history'||task?.status!=='running'||task.parent||
        task.branchKind!=='main'||task.archived||task.provider!=='codex'||!workspace())return
     const key=task.key
     if(!control){
@@ -362,7 +421,12 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
   }
   function chooseTiming(next){
     if(!turnInput()||sending||!(next==='steer'?control.canSteer:control.canQueue))return
-    timing=next
+    if(timing!==next){
+      const stale=changedTurn()
+      voice.stop()
+      timing=next
+      if(!stale)saveDraft(true)
+    }
     updateButton()
     input.focus()
   }
@@ -371,7 +435,7 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
     show('turnModes',liveMode)
     show('runControls',!now)
     show('draftWarning',changedTurn())
-    $('keepDraft').textContent=liveMode?'在当前轮使用':'转为下一轮草稿'
+    $('keepDraft').textContent=now?'用作本轮补充':liveMode?'用作排队草稿':'转为下一轮草稿'
     input.placeholder=now?'补充背景、修改要求或提醒注意事项…':liveMode?'本轮成功后，把这条要求作为下一轮发送…':
       task?'继续这段对话…':'输入任务内容，也可以点麦克风听写…'
     input.setAttribute('aria-label',now?'补充任务描述':liveMode?'下一轮任务描述':'任务内容')
@@ -391,7 +455,8 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
     const base=engine()
     const now=turnOptions()
     const model=base.models.find(m=>m.id===$('runModel').value)
-    const blocked=pictures.update(now?control.images:!turnInput()&&base.interactive&&model?.images,sending)
+    const route=JSON.stringify([draftKey(),provider,target(),action()])
+    const blocked=pictures.update(now?control.images:!turnInput()&&base.interactive&&model?.images,sending,route)
     const problem=now?'':workspace()?.error||(!workspace()?'请先选择已登记的项目。':'')||base.reason
     show('engineWarning',!!problem)
     $('engineWarning').querySelector('span').textContent=problem||''
@@ -570,7 +635,10 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
     show('startAt',false)
     if(linked&&running&&!taskByKey(job.key))refresh()
     if(result.control)setControl(result.control)
+    if(running&&!snapshot().turnTools)
+      note('studioLock','这项任务由旧版服务启动，可继续查看进度。升级服务前请先等它结束。')
     if(!running){
+      pictures.update(false,true)
       show('composer',false)
       show('turnModes',false)
       show('runControls',true)
@@ -685,7 +753,7 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
       for(const [k,v] of drafts)if(v===draft)drafts.delete(k)
       if(!current(gen)||!ack)return
       if(input.value===extra.prompt){
-        input.value='';draftTurn=''
+        input.value='';draftContext=null
       }
       if(action==='enqueue'){
         $('runAccess').value='read-only'
@@ -695,7 +763,7 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
       if(!current(gen))return
       if(c.origin==='ide'&&e.status===409)connect(gen)
       input.value=extra.prompt
-      draftTurn=c.turn
+      draftContext=draft.context
       deliveryError=e.status?e.message:'没有收到确认，请先核对对话，避免重复发送。'
       note('studioError',deliveryError)
     }finally{
@@ -708,13 +776,11 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
   }
   async function submit(){
     if(sending||form.hidden||!caps||$('submitPrompt').disabled||lockReason()||changedTurn())return
-    if(turnInput())return supplement({model:$('runModel').value,effort:$('runEffort').value,
-      speed:$('runSpeed').value,access:$('runAccess').value})
+    if(turnInput())return supplement(readOptions())
     if(active())return
     const gen=generation
     const prompt=input.value
-    const options={provider,project,model:$('runModel').value,effort:$('runEffort').value,
-      speed:$('runSpeed').value,access:$('runAccess').value}
+    const options={provider,project,...readOptions()}
     const images=pictures.current()
     const requestBody={...options,key:task?.key||'',prompt,...pictures.payload()}
     const signature=JSON.stringify(requestBody)
@@ -740,7 +806,7 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
       if(drafts.get(target)===draft)drafts.delete(target)
       if(!current(gen)){refresh();return}
       input.value=''
-      draftTurn=''
+      draftContext=null
       sending=false
       if(live.length){
         drawMessages('olderText',[...history,...live])
@@ -791,8 +857,6 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
   form.addEventListener('submit',e=>{e.preventDefault();e.stopPropagation();submit()})
   input.addEventListener('input',()=>{
     if(deliveryError){deliveryError='';note('studioError',job?.error||job?.notice||'')}
-    if(!input.value.trim()&&!pictures.current())draftTurn=''
-    else if(!draftTurn&&turnInput())draftTurn=control.turn
     saveDraft()
     updateButton()
   })
@@ -804,8 +868,13 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
   $('runProject').addEventListener('change',e=>{
     saveDraft();project=e.target.value;setProject();restoreDraft()
   })
-  $('runModel').addEventListener('change',()=>setModel())
-  for(const id of ['runAccess','runSpeed','runEffort'])$(id).addEventListener('change',updateButton)
+  for(const id of ['runModel','runAccess','runSpeed','runEffort'])$(id).addEventListener('change',()=>{
+    const editingQueue=action()==='enqueue'&&$('draftWarning').hidden
+    if(id==='runModel')setModel()
+    if(editingQueue)saveDraft(true)
+    updateButton()
+  })
+  dialog.addEventListener('mousedown',e=>{if(e.target.closest('[data-quote]'))e.preventDefault()})
   dialog.addEventListener('click',async e=>{
     const b=e.target.closest('button')
     if(!b)return
@@ -814,7 +883,7 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
     if(b.id==='studioClose')dialog.close()
     else if(b.id==='jumpLatest')bottom()
     else if(d.timing)chooseTiming(d.timing)
-    else if(b.id==='keepDraft'){draftTurn=turnInput()?control.turn:'';drafts.delete(draftKey());saveDraft();updateButton();input.focus()}
+    else if(b.id==='keepDraft'){saveDraft(true);updateButton();input.focus()}
     else if(b.id==='studioNew')compose(mode==='recent'?'':project)
     else if(b.id==='studioRecords')recent()
     else if(b.id==='studioSave')saveAll()
@@ -824,16 +893,14 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
     else if(d.copyLine!=null)copy(copyMap.get(b.closest('article')))
     else if(d.copyCode!=null)copy(b.nextElementSibling.querySelector('code').textContent)
     else if(d.quote&&!form.hidden&&!sending){
-      const message=copyMap.get(b.closest('article'))
+      const article=b.closest('article'),reading=article.querySelector('.reading')
+      const selected=window.getSelection()
+      const part=selected?.rangeCount&&reading.contains(selected.anchorNode)&&reading.contains(selected.focusNode)
+        ?selected.toString().trimEnd():''
+      const message=part.trim()?part:copyMap.get(article)
       const text=d.quote==='quote'?message.split('\n').map(s=>'> '+s).join('\n')+'\n\n':message
-      const prefix=input.value.trim()?input.value+'\n\n':''
-      if(text.length+prefix.length>input.maxLength)return toast('这段内容较长，请复制需要的部分。')
-      voice.stop()
-      input.value=prefix+text
-      input.dispatchEvent(new Event('input'))
+      if(!insertDraft(text))return toast('这段内容较长，请复制需要的部分。')
       input.focus()
-      input.setSelectionRange(input.value.length,input.value.length)
-      input.scrollTop=input.scrollHeight
     }
     else if(d.job)viewJob(d.job)
     else if(d.engine&&mode==='new'&&provider!==d.engine&&!sending){

@@ -148,6 +148,128 @@ class LiveTests(unittest.TestCase):
         self.assertEqual(row["pendingCount"], 1)
         self.assertEqual(len(self.read()), 1)
 
+    def test_edit_holds_original_through_completion_and_can_save_without_replay(self):
+        self.start()
+        self.enqueue("original")
+        old = self.entry()
+        hold = self.hub.interact(self.body("hold", **old))
+        self.assertTrue(self.get()["control"]["pending"][0]["held"])
+        self.assertEqual(hold["version"], self.entry()["version"])
+        self.assertEqual(self.hub.snapshot({})["runs"][0]["heldCount"], 1)
+        with self.assertRaises(controls.Conflict):
+            self.hub.interact(self.body("replace", prompt="old view", **old))
+        self.steer("DONE")
+        result = self.done(self.key)
+        self.assertEqual(result["status"], "paused")
+        self.assertEqual(result["pendingCount"], 1)
+        self.hub.interact(self.body("replace", prompt="saved after pause", **self.entry()))
+        self.assertEqual(self.get()["control"]["pending"][0]["text"], "saved after pause")
+        self.assertEqual(len(self.read()), 1)
+
+    def test_editing_second_item_preserves_hold_while_first_is_answered(self):
+        self.start()
+        self.enqueue("ordinary reply")
+        self.enqueue("editing")
+        self.hub.interact(self.body("hold", **self.entry(1)))
+        protected = self.entry(1)
+        with self.assertRaises(controls.Conflict):
+            self.hub.interact(self.body("up", **protected))
+        self.steer("DONE")
+        row = self.done(self.key)
+        self.assertEqual((row["round"], row["pendingCount"], row["status"]), (2, 1, "paused"))
+        self.assertEqual(protected, self.entry())
+        self.hub.interact(self.body("replace", prompt="updated", **protected))
+        self.assertEqual(len(self.read()), 2)
+
+    def test_failed_queued_handshake_keeps_unsent_entry(self):
+        self.start()
+        self.enqueue("must be retained")
+        self.enqueue("later")
+        (self.home / "unsafe").touch()
+        self.steer("DONE")
+        result = self.done(self.key)
+        self.assertEqual((result["status"], result["pendingCount"]), ("paused", 2))
+        self.assertIn("尚未发送", result["error"])
+        self.assertFalse(result["checkDelivery"])
+        self.assertEqual(result["control"]["pending"][0]["delivery"], "")
+        self.assertNotIn("must be retained", str(result["messages"]))
+        self.assertEqual(len(self.read()), 1)
+
+    def test_unacknowledged_dispatch_requires_manual_verification(self):
+        self.start()
+        self.enqueue("LOST_RECEIPT example")
+        self.enqueue("then")
+        self.steer("DONE")
+        result = self.done(self.key)
+        self.assertEqual((result["status"], result["pendingCount"]), ("paused", 2))
+        self.assertEqual(result["control"]["pending"][0]["delivery"], "verify")
+        self.assertTrue(self.hub.snapshot({})["runs"][0]["checkDelivery"])
+        self.assertNotIn("LOST_RECEIPT", str(result["messages"]))
+        self.assertEqual(len(self.read()), 2)
+        self.hub.interact(self.body("remove", **self.entry()))
+        self.assertEqual(self.get()["pendingCount"], 1)
+        self.assertFalse(self.get()["checkDelivery"])
+
+    def test_no_removal_while_waiting_for_receipt_and_stop_retains_entry(self):
+        self.start()
+        self.enqueue("SLOW_RECEIPT example")
+        self.steer("DONE")
+        test_runs.wait_for(lambda: len(self.read()) == 2)
+        self.assertEqual(self.get()["control"]["pending"][0]["delivery"], "starting")
+        with self.assertRaisesRegex(controls.Conflict, "正在接收"):
+            self.hub.interact(self.body("remove", **self.entry()))
+        self.hub.get(self.key, stop=True, turn=self.get()["control"]["turn"])
+        result = self.done(self.key)
+        self.assertEqual(result["status"], "paused")
+        self.assertEqual(result["control"]["pending"][0]["delivery"], "verify")
+
+    def test_previous_answer_cannot_unlock_queue_after_hidden_prompt(self):
+        self.start()
+        self.enqueue("<instructions>internal test</instructions>")
+        self.enqueue("must wait")
+        self.steer("DONE")
+        result = self.done(self.key)
+        self.assertEqual(result["status"], "unknown")
+        self.assertEqual((result["round"], result["pendingCount"]), (2, 1))
+        self.assertEqual(len(self.read()), 2)
+        self.assertNotIn("internal test", str(result))
+
+    def test_two_instances_protect_same_directory_and_release_on_withdraw(self):
+        from server import workspaces
+        workspaces.register(self.lib.state_dir, "Alias", self.home / "demo-project", writable=True)
+        peer = app.RunHub(self.lib)
+        self.addCleanup(peer.close)
+        self.start()
+        self.enqueue("pending edit", access="workspace-write")
+        task = test_runs.message(nonce=peer.nonce, project="Alias", access="workspace-write", prompt="WAIT peer")
+        with self.assertRaisesRegex(controls.Conflict, "编辑"):
+            peer.submit(task)
+        self.hub.interact(self.body("remove", **self.entry()))
+        other = peer.submit(task)
+        with self.assertRaisesRegex(controls.Conflict, "编辑"):
+            self.enqueue("would clash", access="workspace-write")
+        peer.get(other["id"], stop=True)
+        test_runs.wait_for(lambda: peer.get(other["id"])["status"] != "running")
+        self.enqueue("safe", access="workspace-write")
+        self.assertEqual(self.get()["pendingCount"], 1)
+
+    @patch("server.runs.MAX_RECENT", 2)
+    def test_pending_queue_survives_recent_list_overflow(self):
+        self.start()
+        self.enqueue("hold this draft")
+        self.steer("FAIL")
+        self.done(self.key)
+        second, _ = self.submit()
+        self.done(second["id"])
+        third, _ = self.submit(prompt="WAIT 3")
+        self.assertEqual(set(self.hub.jobs), {self.key, third["id"]})
+        with self.assertRaisesRegex(controls.Conflict, "待发送"):
+            self.submit()
+        self.assertEqual(self.get()["control"]["pending"][0]["text"], "hold this draft")
+        self.hub.interact(self.body("remove", **self.entry()))
+        self.submit()
+        self.assertNotIn(self.key, self.hub.jobs)
+
     def test_queue_limits_redaction_and_permission_guards(self):
         self.start(project="Other")
         with self.assertRaises(ValueError):
@@ -222,6 +344,22 @@ class LiveTests(unittest.TestCase):
         a, b = self.read()
         self.assertEqual(a["sid"], b["sid"])
         self.assertIn("gemini-sample-low", b["args"])
+
+    def test_gemini_queue_checks_new_permission_against_actual_directory(self):
+        j, _ = self.submit(provider="gemini", prompt="WAIT Gemini", model="gemini-sample",
+                           effort="high", speed="default")
+        self.key = j["id"]
+        test_runs.wait_for(lambda: self.get()["control"]["canQueue"])
+        sid = self.read()[0]["sid"]
+        self.lib.sources["gemini"] = lambda _: [
+            dict(id=sid, source="Antigravity", project="Demo", cwd="", status="done")]
+        self.enqueue("unsent", model="gemini-sample", effort="low", speed="default", access="workspace-write")
+        (self.home / "continue").touch()
+        final = self.done(self.key)
+        self.assertEqual(final["status"], "paused")
+        self.assertIn("无法确认原会话目录", final["error"])
+        self.assertEqual(len(self.read()), 1)
+        self.assertEqual(final["pendingCount"], 1)
 
     def test_description_survives_new_turn_and_redacts_secrets(self):
         self.start()

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict
+import fcntl
 import hmac
 import logging
 import os
@@ -21,6 +22,7 @@ from .library import plain
 LOG = logging.getLogger("agent-office")
 CHOICES = ("provider", "project", "model", "effort", "speed", "access")
 MAX_JOBS = 3
+MAX_RECENT = 20
 STOP_SIGNALS = ((4, signal.SIGTERM), (9, signal.SIGKILL))
 
 
@@ -52,15 +54,54 @@ class Job:
         self.outbox = Outbox()
         self.submission = None
         self.supports_images = False
+        self.writer = None
+        self.dispatch = None
+        self.delivery_unknown = False
 
-    def writing(self, project):
+    def begin_dispatch(self, entry):
+        """Keep the queue head in place until the client accepts this turn."""
+        self.dispatch = entry
+        self.delivery_unknown = False
+        entry["delivery"] = "starting"
+        self.outbox.clock += 1
+        self.transcript.advance(None)
+
+    def confirm_dispatch(self):
+        # Called under job.lock. A starting entry cannot be moved or removed.
+        if self.dispatch is not None:
+            self.transcript.add("prompt", self.dispatch["prompt"])
+            self.outbox.pop()
+            self.dispatch = None
+            self.delivery_unknown = False
+
+    def pause_dispatch(self):
+        if self.delivery_unknown:
+            self.dispatch["delivery"] = "verify"
+            note = "没有收到下一轮的确认。消息已保留，请核对完整对话，避免重复发送。"
+        else:
+            self.dispatch["delivery"] = ""
+            note = "下一轮尚未发送，消息已保留在队首。"
+        self.error = note + self.error
+        self.outbox.clock += 1
+        self.dispatch = None
+        self.delivery_unknown = False
+
+    def reclaimable(self):
         with self.lock:
-            return (self.status == "running" and self.options["project"] == project
-                    and (self.options["access"] == "workspace-write"
-                         or any(r["options"]["access"] == "workspace-write" for r in self.outbox.entries)))
+            return self.status != "running" and not self.outbox.entries
+
+    def release_idle_writer(self):
+        if self.writer is None:
+            return
+        if self.status == "running" and (self.options["access"] == "workspace-write"
+                                         or any(r["options"]["access"] == "workspace-write" for r in self.outbox.entries)):
+            return
+        os.close(self.writer)
+        self.writer = None
 
     def accepting(self):
-        return (self.status == "running" and self.process is not None and not self.stopping and not self.transcript.failed
+        return (self.status == "running" and self.dispatch is None and self.process is not None
+                and not self.stopping and not self.transcript.failed
                 and not self.transcript.finished and not (self.client and self.client.terminal))
 
     def info(self, revision=None):
@@ -70,6 +111,8 @@ class Job:
                           startedAt=self.start, endedAt=self.end, status=self.status, stopping=self.stopping,
                           tokens=t.tokens, error=self.error, notice=t.notice, revision=self.revision,
                           partial=t.partial, pendingCount=len(self.outbox.entries), round=self.round,
+                          heldCount=sum(bool(v.get("held")) for v in self.outbox.entries),
+                          checkDelivery=any(v.get("delivery") == "verify" for v in self.outbox.entries),
                           phase=self.phase, needsInput=bool(self.question))
             if revision is not None and revision != self.revision:
                 result["messages"] = t.export()
@@ -140,6 +183,7 @@ class RunHub:
         with self.lock:
             jobs = [job.info() for job in reversed(self.jobs.values())]
         return {**snapshot, "canCompose": bool(self.spaces), "badWorkspaceConfig": self.bad_config,
+                "turnTools": True,
                 "layout": workspaces.layout(self.spaces), "runs": jobs}
 
     def capabilities(self, refresh=False):
@@ -219,19 +263,29 @@ class RunHub:
                 raise Conflict("当前网页已有多项任务运行，请稍后再试")
             if key and any(r["key"] == key for r in current):
                 raise Conflict("这条会话正在运行，请等待回复")
-            self._check_writer(options)
-            while len(self.jobs) >= 20:
-                old = next(k for k, j in self.jobs.items() if j.status != "running")
-                self.jobs.pop(old)
+            old = None
+            if len(self.jobs) >= MAX_RECENT:
+                old = next((k for k, j in self.jobs.items() if j.reclaimable()), None)
+                if old is None:
+                    raise Conflict("最近网页任务已满，请先处理暂停的待发送消息。")
             job = Job(run_id, options, key, prompt)
             job.submission = signature
             job.supports_images = self._images(engine, options)
             if images and job.transcript.messages:
                 job.transcript.messages[-1]["imageCount"] = len(images)
             job.transcript.session_id = resume
-            self.jobs[run_id] = job
             job.worker = threading.Thread(target=self._worker, args=(job, workspace, cmd, data), daemon=True)
-            job.worker.start()
+            self._reserve_writer(job, options)
+            self.jobs[run_id] = job
+            try:
+                job.worker.start()
+            except RuntimeError:
+                self.jobs.pop(run_id)
+                job.status = "error"
+                job.release_idle_writer()
+                raise
+            if old:
+                self.jobs.pop(old)
             return job.info(0)
 
     def close(self):
@@ -280,11 +334,25 @@ class RunHub:
         from . import ide_live
         return self.ide_receipts.once(body, lambda: ide_live.interact(self, body["subject"], body))
 
-    def _check_writer(self, options, exclude=None):
-        # Called under hub.lock. A queued write reserves the same slot as a live write.
-        if options["access"] == "workspace-write" and any(
-                j is not exclude and j.writing(options["project"]) for j in self.jobs.values()):
-            raise Conflict("此项目已有网页任务正在编辑文件，请等它结束或使用只读模式")
+    def _reserve_writer(self, job, options):
+        # A queued edit reserves the same slot as a live one. Use the registered
+        # real path so aliases and other local instances also share this lock.
+        if options["access"] != "workspace-write" or job.writer is not None:
+            return
+        path = self.spaces[options["project"]].path
+        lock = self.library.state_dir / ("writer-" + stamp(path) + ".lock")
+        try:
+            fd = os.open(lock, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                os.close(fd)
+                raise
+        except BlockingIOError:
+            raise Conflict("此目录已有网页任务正在编辑或等待编辑，请等它结束或使用只读模式") from None
+        except OSError:
+            raise Conflict("无法核对项目的编辑状态，请先使用只读模式") from None
+        job.writer = fd
 
     @staticmethod
     def _images(engine, options):
@@ -315,7 +383,8 @@ class RunHub:
         def validate():
             if self.closed or job.turn != body["turn"]:
                 raise Conflict("轮次已更改，未发送。请核对最新对话。")
-            if action != "remove" and not job.accepting():
+            paused_edit = action == "replace" and job.status != "running" and job.outbox.held(body["ref"])
+            if action != "remove" and not paused_edit and not job.accepting():
                 raise Conflict("本轮已结束或正在停止，内容未发送。")
 
         with job.lock:
@@ -336,8 +405,11 @@ class RunHub:
         with self.lock, job.lock:
             validate()
             if action == "enqueue":
-                self._check_writer(opts, exclude=job)
-            result = job.outbox.apply(body, opts)
+                self._reserve_writer(job, opts)
+            try:
+                result = job.outbox.apply(body, opts)
+            finally:
+                job.release_idle_writer()
             job.revision += 1
             return result
 
@@ -366,6 +438,11 @@ class RunHub:
                 if interactive:
                     from .codex_live import LiveClient
                     job.client = LiveClient(job, child, data)
+                elif job.dispatch is not None:
+                    # A noninteractive process has stdin now. Only a matching
+                    # client session event acknowledges that it started.
+                    job.delivery_unknown = True
+                    t.on_session = job.confirm_dispatch
                 job.phase = "正在连接" if interactive else "正在处理"
                 job.revision += 1
 
@@ -400,7 +477,8 @@ class RunHub:
                 time.sleep(.05)
             reader.join(timeout=1)
         except Exception as exc:
-            LOG.warning("Task failed (%s)", type(exc).__name__)
+            if not job.stopping:
+                LOG.warning("Task failed (%s)", type(exc).__name__)
             job.signal_group(signal.SIGKILL)
             with job.lock:
                 if job.process:
@@ -411,6 +489,7 @@ class RunHub:
                     job.process = None
         finally:
             with job.lock:
+                t.on_session = None
                 job.client = job.question = None
                 job.revision += 1
             self.library.invalidate()
@@ -431,6 +510,9 @@ class RunHub:
                 else:
                     status = "error"
                     job.error = (t.problem or detail or "客户端没有返回完成信号，请检查登录、工作目录与本机 CLI。")
+                if job.dispatch is not None:
+                    job.pause_dispatch()
+                    status = "paused"
                 pending = status == "done" and bool(job.outbox.entries)
                 if pending:
                     job.phase = "正在核对下一轮"
@@ -438,17 +520,19 @@ class RunHub:
 
             if pending:
                 try:
-                    # Re-read the authoritative session, even if the last process
-                    # exited cleanly. Never start a new thread as a fallback.
-                    sid = self._resume(t.task, job.options, workspace.directory())
-                    if not sid or sid != t.session_id:
-                        raise Conflict("暂时无法核对原会话")
                     # The only allowed concurrent queue change between turns is removal.
                     while True:
                         with job.lock:
                             if job.stopping or not job.outbox.entries:
                                 break
                             entry = job.outbox.entries[0]
+                            if entry.get("held"):
+                                raise Conflict("队首消息暂停编辑中，未自动发送。")
+                        # The queued entry can request different permissions.
+                        # Recheck its exact settings before every resume.
+                        sid = self._resume(t.task, entry["options"], workspace.directory())
+                        if not sid or sid != t.session_id:
+                            raise Conflict("暂时无法核对原会话")
                         cmd, data = self._prepare_next(entry["options"], entry["prompt"], sid)
                         engine = self.catalog.get()[entry["options"]["provider"]]
                         with self.lock, job.lock:
@@ -456,13 +540,13 @@ class RunHub:
                                 break
                             if job.outbox.entries[0] is not entry:
                                 continue
-                            self._check_writer(entry["options"], exclude=job)
-                            job.outbox.pop()
+                            self._reserve_writer(job, entry["options"])
+                            job.begin_dispatch(entry)
                             job.turn = secrets.token_hex(16)
                             job.round += 1
                             job.options = entry["options"]
+                            job.release_idle_writer()
                             job.supports_images = self._images(engine, job.options)
-                            t.advance(entry["prompt"])
                             job.phase, job.plan, job.files = "正在连接", [], set()
                             job.changes, job.change_chars = [], 0
                             job.revision += 1
@@ -477,6 +561,7 @@ class RunHub:
                     continue
             with job.lock:
                 job.status = "paused" if job.stopping else status
+                job.release_idle_writer()
                 job.phase = ""
                 job.end = int(time.time())
                 job.revision += 1

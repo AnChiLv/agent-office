@@ -48,6 +48,7 @@ class Transcript:
         self.provider = provider
         self.task = key
         self.session_id = ""
+        self.on_session = None
         self.tokens = None
         self.notice = ""
         self.problem = ""
@@ -59,35 +60,43 @@ class Transcript:
         self._step = None
         self._delta = ""
         self._delta_kind = "progress"
-        self._infer_last = False
         self.add("prompt", prompt)
 
     def advance(self, prompt):
-        self.finished = self.failed = self._infer_last = False
+        self.finished = self.failed = False
         self.tokens = self._step = None
         self._delta = self.notice = self.problem = ""
         self._delta_kind = "progress"
         self.add("prompt", prompt)
 
     def add(self, kind, text, images=0):
+        if kind == "prompt":
+            # The visible transcript can omit a private or metadata-only
+            # prompt. Never infer this turn's outcome from an older reply.
+            self._answered = self._infer_last = False
+            self._last_assistant = None
         if not isinstance(text, str) or not text.strip():
-            return
+            return False
         body = clean_text(text, user=kind == "prompt")
         if not body:
-            return
-        if kind == "answer" and self.messages and self.messages[-1]["kind"] != "prompt":
-            if self.messages[-1]["text"] == body:
-                self.messages[-1]["kind"] = "answer"
-                return
+            return False
+        if kind == "answer":
+            self._answered = True
+            if self._last_assistant and self._last_assistant["text"] == body:
+                self._last_assistant["kind"] = "answer"
+                return True
         row = dict(role="user" if kind == "prompt" else "assistant",
                    text=body, at=int(time.time()), kind=kind)
         if images:
             row["imageCount"] = images
         self.messages.append(row)
+        if kind != "prompt":
+            self._last_assistant = row
         self._size += len(body)
         while (self._size > LIVE_CHARS or len(self.messages) > 512) and len(self.messages) > 1:
             self.partial = True
             self._size -= len(self.messages.pop(0)["text"])
+        return True
 
     def identify(self, sid):
         if not isinstance(sid, str) or not UUID.fullmatch(sid):
@@ -99,12 +108,12 @@ class Transcript:
             raise ValueError("session mismatch")
         self.task = key
         self.session_id = sid
+        if self.on_session:
+            confirm, self.on_session = self.on_session, None
+            confirm()
 
     def answered(self):
-        for message in reversed(self.messages):
-            if message["kind"] in ("answer", "prompt"):
-                return message["kind"] == "answer"
-        return False
+        return self._answered
 
     def consume(self, event):
         if event is None:
@@ -124,8 +133,8 @@ class Transcript:
         elif typ == "item.completed" and isinstance(item, dict) and visible(item):
             if item.get("type") == "agent_message":
                 phase = item.get("phase") or item.get("channel") or event.get("phase") or event.get("channel")
-                self._infer_last = not phase
-                self.add("answer" if phase in ("final", "final_answer") else "progress", item.get("text"))
+                shown = self.add("answer" if phase in ("final", "final_answer") else "progress", item.get("text"))
+                self._infer_last = not phase and shown
             elif item.get("type") == "error":
                 msg = item.get("message")
                 if item.get("severity") == "warning":
@@ -139,8 +148,9 @@ class Transcript:
                 values = [safe_number(u.get(k)) for k in ("input_tokens", "output_tokens")]
                 if None not in values:
                     self.tokens = sum(values)
-            if self._infer_last and self.messages and self.messages[-1]["role"] == "assistant":
-                self.messages[-1]["kind"] = "answer"
+            if self._infer_last and self._last_assistant:
+                self._last_assistant["kind"] = "answer"
+                self._answered = True
         elif typ == "turn.failed":
             self.failed = True
             self.problem = error_detail(event.get("error")) or self.problem

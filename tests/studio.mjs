@@ -165,14 +165,29 @@ try{
   await click('#speak')
   await click('#voiceNote button')
   assert.equal(await page.evaluate(()=>window.listening),true)
-  await page.route(/\/api\/office\?refresh=1$/,async route=>{
+  // A forced refresh while another request is in flight must not be dropped.
+  let requested=0,releaseFirst
+  const refreshGate=new Promise(resolve=>{releaseFirst=resolve})
+  const officePath=/\/api\/office(?:\?refresh=1)?$/
+  async function updateStatus(route){
+    if(route.request().url().includes('?refresh=1')&&++requested===1)await refreshGate
     const res=await route.fetch(),json=await res.json()
-    json.tasks.find(t=>t.title==='校对照片说明').status='running'
+    if(requested>=2)json.tasks.find(t=>t.title==='校对照片说明').status='running'
     await route.fulfill({response:res,json})
-  },{times:1})
+  }
+  await page.route(officePath,updateStatus)
+  const first=page.waitForRequest(/\/api\/office\?refresh=1$/)
   await page.evaluate(()=>document.querySelector('#refresh').click())
+  await first
+  await page.evaluate(()=>{
+    document.querySelector('#refresh').click()
+    document.querySelector('#refresh').click()
+  })
+  releaseFirst()
   await page.waitForSelector('#composer',{state:'hidden'})
+  assert.equal(requested,2)
   assert.equal(await page.evaluate(()=>window.listening),false)
+  await page.unroute(officePath,updateStatus)
   await page.evaluate(()=>document.querySelector('#refresh').click())
   await wait('#runPrompt')
   assert.equal(await value('#runPrompt'),'下一轮的建议')

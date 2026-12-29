@@ -72,6 +72,7 @@ def check_action(body):
     action = body.get("action")
     options = {"steer": {"prompt"}, "enqueue": {"prompt"}, "replace": {"ref", "version", "prompt"},
                "remove": {"ref", "version"}, "up": {"ref", "version"}, "down": {"ref", "version"},
+               "hold": {"ref", "version"},
                "answer": {"ref", "answers"}}
     if not isinstance(action, str) or action not in options:
         raise ValueError("无效的操作")
@@ -161,10 +162,16 @@ class Outbox:
         self.clock = 0
 
     def version(self, item):
-        return stamp((item["ref"], self.clock))
+        # Entries ahead may finish while a user is typing into a held item.
+        # Only a change to that hold should invalidate its edit buffer.
+        return item.get("hold_version") or stamp((item["ref"], self.clock))
 
     def public(self):
-        return [public_entry(r["ref"], r["prompt"], self.version(r), r["options"]) for r in self.entries]
+        return [dict(public_entry(r["ref"], r["prompt"], self.version(r), r["options"]),
+                     held=r.get("held", False), delivery=r.get("delivery", "")) for r in self.entries]
+
+    def held(self, ref):
+        return any(entry["ref"] == ref and entry.get("held") for entry in self.entries)
 
     def apply(self, body, options=None):
         action = body["action"]
@@ -177,21 +184,35 @@ class Outbox:
             if pos < 0 or self.version(self.entries[pos]) != body["version"]:
                 raise Conflict("队列已更新，请核对后再操作")
             item = self.entries[pos]
-            if action == "replace":
+            if item.get("delivery") == "starting":
+                raise Conflict("客户端正在接收这条消息，无法更改。请先确认送达情况。")
+            if item.get("delivery") == "verify" and action != "remove":
+                raise Conflict("送达状态不明，请先核对完整对话。")
+            if action in ("hold", "replace"):
                 if not public_entry(item["ref"], item["prompt"], body["version"])["editable"]:
                     raise Conflict("该条内容已遮盖，只能移除后重新添加")
-                item["prompt"] = body["prompt"]
+                item["held"] = action == "hold"
+                if action == "hold":
+                    item["hold_version"] = stamp((item["ref"], self.clock, "hold"))
+                else:
+                    item.pop("hold_version", None)
+                    item["prompt"] = body["prompt"]
             elif action == "remove":
                 self.entries.pop(pos)
             elif action in ("up", "down"):
                 dst = pos + (-1 if action == "up" else 1)
                 if not 0 <= dst < len(self.entries):
                     raise Conflict("已经到达队列边缘")
+                if item.get("held") or self.entries[dst].get("held") or self.entries[dst].get("delivery"):
+                    raise Conflict("请先处理正在编辑或等待确认的消息")
                 self.entries.insert(dst, self.entries.pop(pos))
             else:
                 raise ValueError("不支持此队列操作")
         self.clock += 1
-        return {"action": action, "id": body["id"], "count": len(self.entries)}
+        result = {"action": action, "id": body["id"], "count": len(self.entries)}
+        if action == "hold":
+            result.update(ref=item["ref"], version=self.version(item))
+        return result
 
     def pop(self):
         self.clock += 1

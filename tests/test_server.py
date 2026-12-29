@@ -34,6 +34,21 @@ class StorageTests(unittest.TestCase):
                      task("grandchild", "child", project="Foo")]
         self.db = library.Library(self.home, self.state, {"codex": lambda _: self.data}, ttl=0)
 
+    def test_two_local_views_keep_project_links_and_separate_note_fields(self):
+        other = library.Library(self.home, self.state, {"codex": lambda _: self.data}, ttl=0)
+        key = library.make_key("codex", "sample")
+        self.db.snapshot()
+        other.snapshot()
+        self.db.remember_project(key, "First")
+        other.remember_project(library.make_key("codex", "other"), "Other")
+        saved = json.loads((self.state / "origins.json").read_text())
+        self.assertEqual(set(saved.values()), {"First", "Other"})
+        self.db.edit(key, {"description": "跨轮备注"})
+        other.edit(key, {"title": "交接"})
+        self.db.snapshot()
+        task = self.db.detail(key)[0]
+        self.assertEqual((task["description"], task["title"]), ("跨轮备注", "交接"))
+
     def test_allowlisted_fields_and_provider_keys(self):
         snap = self.db.snapshot()
         self.assertEqual(len(snap["tasks"]), 3)

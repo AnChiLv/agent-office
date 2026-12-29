@@ -103,6 +103,10 @@ def live(home, args):
             write(path, timestamp=now, type="turn_context", payload=dict(model=data["model"], effort=data["effort"]))
             event("task_started", turn_id=tid)
             event("user_message", message=prompt)
+            if prompt.startswith("LOST_RECEIPT"):
+                return
+            if prompt.startswith("SLOW_RECEIPT"):
+                time.sleep(20)
             reply(turn=dict(id=tid, status="inProgress"))
             notice("turn/plan/updated", plan=[dict(step="核对文件范围", status="completed"),
                                              dict(step="整理变更清单", status="inProgress")])
@@ -121,7 +125,10 @@ def live(home, args):
             item("agentMessage", id="progress", phase="commentary", text=text)
             notice("item/started", item=dict(type="agentMessage", id="msg", phase="final_answer"))
             notice("item/agentMessage/delta", itemId="msg", delta="正在整理…")
-            if prompt.startswith("ASK"):
+            if prompt.startswith("<instructions>"):
+                event("task_complete", turn_id=tid)
+                notice("turn/completed", turn=dict(id=tid, status="completed"))
+            elif prompt.startswith("ASK"):
                 emit(id=31, method="item/tool/requestUserInput", params=dict(threadId=sid, turnId=tid,
                      questions=[dict(id="format", header="确认格式", question="使用哪种格式？",
                      options=[dict(label="简报", description="只留结论"), dict(label="详细报告")])]))

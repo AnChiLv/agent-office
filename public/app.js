@@ -9,7 +9,7 @@ import {createStudio} from './studio.js'
 const $=id=>document.getElementById(id)
 const visible=(id,on)=>{$(id).hidden=!on}
 const limit=15
-let authRequired=false, snapshot, data, busy=false, currentPage=1, selected=null, curReply=null, report=null
+let authRequired=false, snapshot, data, loading=null, pendingRefresh=null, currentPage=1, selected=null, curReply=null, report=null
 let destination=null
 const work=new Worklist()
 let currentView='', lastSync=0, warning='', toastTimer, key=''
@@ -120,14 +120,31 @@ function notices(){
   $('notice').innerHTML=notes.length?icon('circle-alert')+'<span>'+html(notes.join(' '))+'</span>':''
   visible('notice',!!notes.length)
 }
-async function load(force=false,quiet=false){
-  if(busy)return
-  busy=true
+function load(force=false,quiet=false){
+  if(!loading){
+    loading=fetchOffice(force,quiet).finally(()=>{loading=null})
+    return loading
+  }
+  if(!force)return loading
+  // A manual refresh or mutation can arrive during an older snapshot.
+  // Run one more fetch after it, and let all waiting callers await that result.
+  if(!pendingRefresh){
+    const request={quiet}
+    request.result=loading.then(()=>{
+      pendingRefresh=null
+      return load(true,request.quiet)
+    })
+    pendingRefresh=request
+  }else if(!quiet)pendingRefresh.quiet=false
+  return pendingRefresh.result
+}
+async function fetchOffice(force,quiet){
   if(force)$('refresh').classList.add('spin')
   try{
     const next=await api('office'+(force?'?refresh=1':''))
     const changed=!snapshot || JSON.stringify(snapshot.tasks)!==JSON.stringify(next.tasks)
       ||JSON.stringify(snapshot.layout)!==JSON.stringify(next.layout)||snapshot.canCompose!==next.canCompose
+      ||snapshot.turnTools!==next.turnTools
     snapshot=next
     if(data)data.runs=next.runs||[]
     work.observe(next)
@@ -170,7 +187,6 @@ async function load(force=false,quiet=false){
     }
   }finally{
     notices()
-    busy=false
     setTimeout(()=>$('refresh').classList.remove('spin'),350)
   }
 }
@@ -198,6 +214,7 @@ function refreshView(){
   data=decorate(snapshot.tasks,filters.archive,pins)
   data.layout=snapshot.layout
   data.canCompose=!!snapshot.canCompose
+  data.turnTools=!!snapshot.turnTools
   data.runs=snapshot.runs||[]
   if(filters.project&&!data.rooms.some(r=>r.name===filters.project))filters.project=''
   visible('overview',currentView==='office')
@@ -557,7 +574,7 @@ document.addEventListener('click',e=>{
     case 'copyFile':return clipboard(report.path)
     case 'copyCommand':return clipboard(report.command)
     case 'copyResume':if(resumeCommand(task))return clipboard(resumeCommand(task));return
-    case 'edit':return modal(editForm(task,data.rooms))
+    case 'edit':return modal(editForm(task,data.rooms,data.turnTools))
     case 'readInstead':
       $('modal').close()
       showDetail(report.key)

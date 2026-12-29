@@ -1,6 +1,8 @@
 """Read local activity without changing the source clients' session files."""
 from __future__ import annotations
 
+from contextlib import contextmanager
+import fcntl
 import hashlib
 import json
 import logging
@@ -127,13 +129,35 @@ class Library:
         self._origins = {}
         self._origins_file = state_dir / "origins.json"
         self._origins_ok = True
+        self._origins_version = None
+        self._read_origins()
+
+    @contextmanager
+    def _metadata_edit(self):
+        """Serialize read-modify-write across this account's local server instances."""
+        self.state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        fd = os.open(self.state_dir, os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW)
         try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            yield
+        finally:
+            os.close(fd)
+
+    def _read_origins(self):
+        try:
+            info = self._origins_file.stat()
+            version = (info.st_ino, info.st_mtime_ns, info.st_size)
+            if version == self._origins_version:
+                return
             stored = json.loads(self._origins_file.read_text("utf8"))
             if not isinstance(stored, dict):
                 raise ValueError
-            self._origins = {k:plain(v, 75) for k, v in stored.items() if plain(v, 75)}
+            self._origins = {k: plain(v, 75) for k, v in stored.items() if plain(v, 75)}
+            self._origins_version = version
+            self._origins_ok = True
         except FileNotFoundError:
-            pass
+            self._origins_version = None
+            self._origins_ok = True
         except (OSError, ValueError, UnicodeError):
             self._origins_ok = False
 
@@ -144,18 +168,21 @@ class Library:
     def remember_project(self, key, project):
         """A new directory may have a different display name. Edits still win."""
         with self.lock:
-            self._origins[key] = project
             self.invalidate()
-            if self._origins_ok:
-                try:
-                    atomic_write(self._origins_file, json.dumps(self._origins, ensure_ascii=False))
-                except OSError:
-                    log.warning("Could not persist a web project association")
+            try:
+                with self._metadata_edit():
+                    self._read_origins()
+                    self._origins[key] = project
+                    if self._origins_ok:
+                        atomic_write(self._origins_file, json.dumps(self._origins, ensure_ascii=False))
+            except OSError:
+                self._origins[key] = project
+                log.warning("Could not persist a web project association")
 
     def _read_labels(self) -> None:
         try:
             st = self.labels_file.stat()
-            version = (st.st_mtime_ns, st.st_size)
+            version = (st.st_ino, st.st_mtime_ns, st.st_size)
             if version != self._labels_version:
                 values = json.loads(self.labels_file.read_text("utf-8"))
                 if not isinstance(values, dict) or not all(isinstance(x, dict) for x in values.values()):
@@ -173,6 +200,7 @@ class Library:
             if self._current is not None and elapsed < (min(1.0, self.ttl) if force else self.ttl):
                 return self._current
             self._read_labels()
+            self._read_origins()
             health = {}
             for provider, collector in self.sources.items():
                 try:
@@ -264,7 +292,7 @@ class Library:
             as_of = values.pop("asOf")
         if not values or not set(values).issubset({"project", "title", "brief", "description"}):
             raise ValueError("请检查修改内容")
-        with self.lock:
+        with self.lock, self._metadata_edit():
             # Edits can span multiple live updates. Never attach a brief to
             # a turn that was not displayed when the user started editing.
             if as_of is not None:

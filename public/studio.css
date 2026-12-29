@@ -183,7 +183,7 @@
 #jumpLatest{align-self:center;line-height:1.4;padding:5px 10px;color:var(--green-dark);font-size:12px}
 .turn-pill{border-radius:8px;padding:5px 9px;font-size:12.5px;color:#245941;background:#ebf5ec;white-space:nowrap;font-weight:580}
 .turn-pill:hover{background:#d4ead8}
-#turnAsk{color:#844514;background:#fff0cd}
+#turnAsk,#turnQueue.caution{color:#844514;background:#fff0cd}
 #studioNote.has-note{color:var(--green);position:relative}
 #studioNote.has-note:after{content:"";width:6px;height:6px;border-radius:50%;background:var(--green);position:absolute;top:5px;right:4px}
 .task-description{margin:0 0 13px;padding:12px 15px;background:#f7f5ed;border-radius:11px;line-height:1.7}
@@ -204,10 +204,22 @@
 .turn-steps [data-step=inProgress] small{background:#fff2d3;color:#865020}
 .turn-files code{font:13px/1.6 var(--mono)}
 .queue-list .queue-meta b{display:grid;place-items:center;background:#e4f2e8;color:var(--green-dark);width:25px;height:25px;border-radius:8px;font:600 12px var(--mono);flex:none}
-.queue-list small,.answer-option small{font-size:12px;color:var(--weak);line-height:1.55}
+.queue-list small,#queueEdit .queue-meta small,.answer-option small{font-size:12px;color:var(--weak);line-height:1.55}
+.queue-list .queue-meta small{min-width:0;flex:1}
+.queue-status{white-space:nowrap;color:#265d45;background:#ebf5ec;padding:3px 7px;border-radius:7px;font-size:12px;font-weight:550}
+.queue-status.caution{color:#814614;background:#fff1d7}
 .queue-list p{white-space:pre-wrap;margin:8px 0;max-height:190px;overflow-y:auto}
-.queue-actions{gap:4px}
-.queue-actions .subtle-link{margin-left:auto;color:#923e32;font-size:13px}
+.queue-actions{gap:4px;flex-wrap:wrap}
+.queue-actions [data-op=remove]{margin-left:auto;color:#923e32;font-size:13px}
+.queue-verify{padding:8px 12px;border-radius:10px;font-size:13px;color:#814614;background:#fff5e4}
+.queue-verify summary{cursor:pointer;font-weight:580}
+.queue-verify small{display:block;margin:6px 0 10px;color:inherit}
+.queue-verify .btn{color:#923e32}
+#queueEdit{gap:12px}
+#queueEdit .queue-meta{display:flex;align-items:center;flex-wrap:wrap;gap:4px 12px}
+#queueEdit .queue-meta strong{color:#814614;font-size:13px;font-weight:600}
+#queueEdit .form-actions{flex-wrap:wrap;gap:8px}
+#queueEdit [data-op=copy-draft]{margin-right:auto}
 #turnContents fieldset{border:none;min-width:0;margin:0;padding:0}
 #turnContents legend{padding:0 0 5px;font-weight:675}
 #questionForm label{font-weight:475}
@@ -218,6 +230,8 @@
 @media(max-width:620px){
   #turnContents{padding:15px}
   #turnContents textarea{font-size:16px}
+  #queueEdit .form-actions .btn{padding-inline:10px;font-size:13px}
+  #turnProblem{padding:10px 15px}
   #turnHint{display:none}
   #turnModes{gap:6px}
   #turnModes button{padding:5px 10px}
@@ -256,3 +270,6 @@
 #patches pre .added{background:#d8f4de;color:#14452f}
 #patches pre .removed{background:#fee1de;color:#823229}
 #patches pre .position{background:#e6eff8;color:#275174}
+.patch-actions{display:flex;gap:6px 14px;flex-wrap:wrap;justify-content:flex-end;margin-top:6px}
+.patch-actions button{color:var(--green-dark);padding:5px 0;font-size:13px}
+.patch-actions button:hover{text-decoration:underline}
