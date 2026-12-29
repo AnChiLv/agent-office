@@ -15,7 +15,7 @@ import signal
 import socket
 import urllib.parse
 
-from . import ide
+from . import ide, references
 from .controls import MAX_REQUEST
 from .history import history
 from .runs import RunHub, Conflict
@@ -174,7 +174,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, hub.snapshot(library.snapshot("refresh=1" in self.path)))
         if self.command == "GET" and path == "/api/composer" and hub.spaces:
             return self._json(200, hub.capabilities("refresh=1" in self.path))
-        actions = ("/api/send", "/api/output", "/api/stop", "/api/interact", "/api/attach", "/api/changes")
+        actions = ("/api/send", "/api/output", "/api/stop", "/api/interact", "/api/attach", "/api/changes",
+                   "/api/references")
         if self.command != "POST" or path not in ("/api/detail", "/api/open", "/api/edit", "/api/history", *actions):
             return self._error(404, "找不到此接口")
         if path in actions and (not hub.spaces or not origin or not self._local_account()):
@@ -190,6 +191,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._error(400, "无效的请求")
             try:
                 hub.check(body.get("nonce"))
+                if path == "/api/references":
+                    return self._json(200, references.list_names(hub.spaces, body))
                 if path == "/api/send":
                     return self._json(202, hub.submit(body))
                 if path == "/api/interact":
@@ -205,8 +208,9 @@ class Handler(BaseHTTPRequestHandler):
                 if not set(body) <= ({"id", "nonce", "revision", "turn"} if path == "/api/stop"
                                      else {"id", "nonce", "revision"}):
                     return self._error(400, "包含未知参数")
-                return self._json(200, hub.get(body.get("id"), body.get("revision", 0), stop=path == "/api/stop",
-                                                turn=body.get("turn")))
+                output = hub.get(body.get("id"), body.get("revision", 0),
+                                 stop=path == "/api/stop", turn=body.get("turn"))
+                return self._json(200, output)
             except PermissionError:
                 return self._error(403, "页面已失效，请重新打开任务窗口")
             except Conflict as exc:

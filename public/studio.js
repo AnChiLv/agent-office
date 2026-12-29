@@ -4,6 +4,7 @@ import {formatReply} from './reading.js'
 import {attachVoice} from './voice.js'
 import {createTurnPanel,requestId} from './turns.js'
 import {createAttachments} from './attachments.js'
+import {createReferences} from './references.js'
 
 const $=id=>document.getElementById(id)
 const show=(id,on)=>{$(id).hidden=!on}
@@ -89,6 +90,11 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
   const readOptions=()=>({model:$('runModel').value,effort:$('runEffort').value,
     speed:$('runSpeed').value,access:$('runAccess').value})
   const context=()=>({target:target(),action:action(),options:action()==='enqueue'?readOptions():null})
+  const references=createReferences({input,api,toast,stopVoice:voice.stop,
+    binding:()=>snapshot().canReference&&caps&&!form.hidden&&!sending&&workspace()&&!workspace().error&&
+      (!turnInput()||control.origin!=='ide'||task?.cwd===workspace().path)
+        ?{project,label:caption(project),nonce:caps.nonce,
+          route:JSON.stringify([generation,draftKey(),target(),action(),provider,project,workspace().path])}:null})
   function changedTurn(){
     if(!draftContext||!input.value.trim()&&!pictures.current())return false
     const d=draftContext
@@ -151,6 +157,9 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
     saveDraft()
     voice.stop()
     panel.reset()
+    references.reset()
+    show('studioTab',false)
+    $('studioTab').removeAttribute('href')
     pictures.reset()
     control=draftContext=null;attachment=timing=stage=confirmTurn=deliveryError=''
     show('turnModes',false);show('draftWarning',false);show('runControls',true);show('jumpLatest',false)
@@ -186,6 +195,17 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
     if(!dialog.open)dialog.showModal()
     return generation
   }
+  function tabLink(){
+    const key=job?.pendingCount?job.id:job?.key||job?.id||task?.key
+    const separate=dialog.classList.contains('separate')
+    const url=key?'#chat/'+key:'#office'
+    show('studioTab',!!key&&!separate)
+    if(key)$('studioTab').href=url
+    if(separate){
+      if(location.hash!==url)window.history.replaceState(null,'',url)
+      document.title=key?[caption(project),ROLES[provider],'Agent Office'].filter(Boolean).join(' · '):'Agent Office · 项目办公室'
+    }
+  }
   function header(){
     const fresh=mode==='new',jobs=mode==='recent'
     $('studioTitle').textContent=jobs?'最近网页任务':fresh?'新建任务':task?.title||job?.title||'完整对话'
@@ -195,6 +215,7 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
       fresh?'在已登记的项目中开始一段对话':[caption(project),ROLES[provider],tag,job?.model||task?.model].filter(Boolean).join(' · ')
     $('studioFace').innerHTML=jobs?icon('history'):task?taskAvatar(task,40):avatar(provider||'codex',40,'running')
     paintFaces($('studioFace'))
+    tabLink()
     panel.update(control,noteTarget())
   }
   function attention(r){
@@ -342,7 +363,7 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
     if(!caps||mode==='recent'){show('composer',false);return}
     const reason=lockReason(),hidden=form.hidden
     const hide=!!reason||(active()&&!turnInput())
-    if(hide&&!hidden){saveDraft();voice.stop();pictures.update(false,true)}
+    if(hide&&!hidden){saveDraft();voice.stop();references.reset();pictures.update(false,true)}
     note('studioLock',reason)
     show('composer',!hide)
     if(!hide&&hidden)restoreDraft()
@@ -452,6 +473,7 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
   }
   function updateButton(){
     if(!engine())return
+    references.sync()
     const base=engine()
     const now=turnOptions()
     const model=base.models.find(m=>m.id===$('runModel').value)
@@ -631,6 +653,7 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
       voice.stop()
     }
     job=result
+    tabLink()
     const running=active()
     show('startAt',false)
     if(linked&&running&&!taskByKey(job.key))refresh()
@@ -917,6 +940,14 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
       b.disabled=false;b.textContent='重新检测'
     }
   })
-  dialog.addEventListener('close',()=>{if(!dialog.open)finish()})
-  return {compose,recent,conversation,clear,sync}
+  dialog.addEventListener('close',()=>{
+    if(dialog.open)return
+    finish()
+    if(dialog.classList.contains('separate')){
+      dialog.classList.remove('separate')
+      window.history.replaceState(null,'','#office')
+      document.title='Agent Office · 项目办公室'
+    }
+  })
+  return {compose,recent,conversation,viewJob,clear,sync}
 }

@@ -171,6 +171,7 @@ async function fetchOffice(force,quiet){
         }
       }
     }else updateTimes()
+    openChatTab()
     if(force&&!quiet)toast('本地记录已刷新')
   }catch(e){
     if(e.status===403){
@@ -193,8 +194,25 @@ async function fetchOffice(force,quiet){
 function updateTimes(){
   for(const el of document.querySelectorAll('[data-time]'))el.textContent=relativeTime(+el.dataset.time)
 }
+let requestedChat=''
+function openChatTab(){
+  if(!snapshot||!requestedChat)return
+  const key=requestedChat
+  requestedChat=''
+  const row=snapshot.tasks.find(t=>t.key===key)
+  const run=snapshot.runs?.find(r=>r.id===key||!row&&r.key===key)
+  if(!row&&!run){
+    history.replaceState(null,'','#office')
+    toast('这条对话已不在当前列表中，请从办公室重新打开。')
+    return
+  }
+  $('studio').classList.add('separate')
+  if(run)studio.viewJob(run.id)
+  else studio.conversation(row)
+}
 function route(){
   const target=location.hash.slice(1)
+  requestedChat=/^chat\/((?:codex|gemini)-[a-f0-9]{24}|[a-f0-9]{32})$/.exec(target)?.[1]||''
   currentView=['office','tasks','usage'].includes(target)?target:'office'
   document.body.dataset.view=currentView
   if(currentView!=='office')office.sleep()
@@ -205,8 +223,10 @@ function route(){
   document.title='Agent Office · '+({office:'项目办公室',tasks:'全部任务',usage:'用量统计'})[currentView]
   closePopovers()
   $('drawer').close();$('modal').close();$('studio').close()
+  $('studio').classList.remove('separate')
   hideTip()
   if(snapshot)refreshView()
+  openChatTab()
   window.scrollTo({top:0,behavior:'instant'})
 }
 function refreshView(){

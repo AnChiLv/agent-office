@@ -398,7 +398,7 @@ class LiveTests(unittest.TestCase):
                     return res.status
                 finally:
                     h.close()
-        for name in ("interact", "attach", "changes"):
+        for name in ("interact", "attach", "changes", "references"):
             ok = dict(nonce=httpd.hub.nonce)
             self.assertEqual(request(name, ok, owner=False), 403)
             self.assertEqual(request(name, ok, source=None), 403)
@@ -406,6 +406,7 @@ class LiveTests(unittest.TestCase):
             self.assertEqual(request(name, {"nonce": "random"}), 403)
             self.assertEqual(request(name, dict(ok, path="/outside")), 400)
         self.assertEqual(request("attach", dict(ok, key="codex-" + "1" * 24)), 409)
+        self.assertEqual(request("references", dict(ok, project="Demo", folder="", query="")), 200)
 
     def test_inline_images_only_on_supported_models_never_returned_in_json(self):
         import base64

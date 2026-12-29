@@ -22,6 +22,13 @@ def fixture(home):
                                  ("旅行手册", "guide", "旅行手册")):
         folder = home / path
         folder.mkdir()
+        if project == "Atlas":
+            examples = folder / "报告"
+            examples.mkdir()
+            (examples / "星图说明 01.md").write_text("fixture body only")
+            (folder / "index.py").touch()
+            (folder / ".hidden").touch()
+            (folder / "private.key").touch()
         workspaces.register(state, project, folder, label, primary=project != "旅行手册", writable=project == "Atlas")
     now = int(time.time())
     samples = {"codex": [], "gemini": []}

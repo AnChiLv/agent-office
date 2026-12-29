@@ -123,6 +123,7 @@
           <div id="studioContext"></div>
         </div>
         <div class="studio-tools">
+          <a id="studioTab" class="iconBtn" title="在新标签页打开对话" aria-label="在新标签页打开对话" target="_blank" rel="noopener noreferrer" hidden><svg class="ico"><use href="/icons.svg#arrow-up-right"></use></svg></a>
           <button id="studioNote" type="button" class="iconBtn" title="任务备注" aria-label="任务备注" hidden><svg class="ico"><use href="/icons.svg#file-text"></use></svg></button>
           <button id="studioRecords" type="button" class="iconBtn" title="最近网页任务" aria-label="最近网页任务"><svg class="ico"><use href="/icons.svg#history"></use></svg></button>
           <button id="studioSave" type="button" class="iconBtn" title="导出完整对话文本" aria-label="导出完整对话文本"><svg class="ico"><use href="/icons.svg#download"></use></svg></button>
@@ -174,6 +175,7 @@
           <div id="imageTray" hidden></div>
           <textarea id="runPrompt" rows="4" maxlength="32000" placeholder="输入任务内容，也可以点麦克风听写…" aria-label="任务内容" spellcheck="false"></textarea>
           <div class="compose-meta">
+          <button type="button" id="pickReference" class="iconBtn" title="引用项目文件或目录 · @" aria-label="引用项目文件或目录" hidden>@</button>
             <input type="file" accept="image/png,image/jpeg,image/webp" multiple id="imageFiles" hidden>
             <button type="button" id="attachImages" class="iconBtn" title="附图 · 可粘贴或拖入 PNG、JPEG、WebP" aria-label="添加图片" hidden>
               <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"></rect><circle cx="8.5" cy="8.5" r="1.5"></circle><path d="m21 15-5-5L5 21"></path></svg>
@@ -200,6 +202,23 @@
           <button type="submit" id="submitPrompt" class="btn primary"><svg class="ico"><use href="/icons.svg#send"></use></svg><span>发送任务</span></button>
         </div>
       </form>
+    </div>
+  </dialog>
+  <dialog id="refPanel" aria-labelledby="refTitle">
+    <div class="dialog-head">
+      <h2 id="refTitle">引用项目路径</h2>
+      <button type="button" id="refClose" class="iconBtn" aria-label="关闭文件选择"><svg class="ico"><use href="/icons.svg#x"></use></svg></button>
+    </div>
+    <div class="ref-content">
+      <div class="ref-location">
+        <button type="button" class="iconBtn" id="refUp" aria-label="上一级目录" title="上一级目录"><svg class="ico"><use href="/icons.svg#arrow-up"></use></svg></button>
+        <div><strong id="refProject"></strong><span id="refFolder"></span></div>
+        <button type="button" class="subtle-link" id="refHere">引用此目录</button>
+      </div>
+      <label class="search"><svg class="ico"><use href="/icons.svg#search"></use></svg><input type="search" id="refSearch" aria-label="在当前目录中查找" placeholder="查找当前目录下的名称" maxlength="255" autocomplete="off" spellcheck="false"></label>
+      <div id="refList" aria-label="文件和目录" role="group"></div>
+      <div id="refStatus" role="status"></div>
+      <p class="hint">只将相对路径放入草稿。发送后，模型可按任务权限读取文件。</p>
     </div>
   </dialog>
   <dialog id="turnPanel" aria-labelledby="turnTitle">

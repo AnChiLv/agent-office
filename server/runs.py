@@ -183,7 +183,7 @@ class RunHub:
         with self.lock:
             jobs = [job.info() for job in reversed(self.jobs.values())]
         return {**snapshot, "canCompose": bool(self.spaces), "badWorkspaceConfig": self.bad_config,
-                "turnTools": True,
+                "turnTools": True, "canReference": bool(self.spaces),
                 "layout": workspaces.layout(self.spaces), "runs": jobs}
 
     def capabilities(self, refresh=False):
