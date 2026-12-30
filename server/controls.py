@@ -72,7 +72,7 @@ def check_action(body):
     action = body.get("action")
     options = {"steer": {"prompt"}, "enqueue": {"prompt"}, "replace": {"ref", "version", "prompt"},
                "remove": {"ref", "version"}, "up": {"ref", "version"}, "down": {"ref", "version"},
-               "hold": {"ref", "version"},
+               "hold": {"ref", "version"}, "guide": {"ref", "version"},
                "answer": {"ref", "answers"}}
     if not isinstance(action, str) or action not in options:
         raise ValueError("无效的操作")
@@ -173,6 +173,29 @@ class Outbox:
     def held(self, ref):
         return any(entry["ref"] == ref and entry.get("held") for entry in self.entries)
 
+    def _locate(self, body):
+        for pos, item in enumerate(self.entries):
+            if item["ref"] == body["ref"] and self.version(item) == body["version"]:
+                return pos, item
+        raise Conflict("队列已更新，请核对后再操作")
+
+    def begin_guide(self, body):
+        _, item = self._locate(body)
+        if item.get("held") or item.get("delivery"):
+            raise Conflict("这条消息正在编辑或等待确认，请先核对。")
+        if not public_entry(item["ref"], item["prompt"], body["version"])["editable"]:
+            raise Conflict("无法核对完整内容，请重新输入引导。")
+        item["delivery"] = "guiding"
+        self.clock += 1
+        return item
+
+    def finish_guide(self, item, outcome):
+        if outcome == "accepted":
+            self.entries.remove(item)
+        else:
+            item["delivery"] = "verify" if outcome == "unknown" else ""
+        self.clock += 1
+
     def apply(self, body, options=None):
         action = body["action"]
         if action == "enqueue":
@@ -180,11 +203,8 @@ class Outbox:
                 raise Conflict(f"最多可以排队 {MAX_QUEUE} 条，先处理已有内容")
             self.entries.append(dict(ref=body["id"], prompt=body["prompt"], options=options))
         else:
-            pos = next((i for i, r in enumerate(self.entries) if r["ref"] == body["ref"]), -1)
-            if pos < 0 or self.version(self.entries[pos]) != body["version"]:
-                raise Conflict("队列已更新，请核对后再操作")
-            item = self.entries[pos]
-            if item.get("delivery") == "starting":
+            pos, item = self._locate(body)
+            if item.get("delivery") in ("starting", "guiding"):
                 raise Conflict("客户端正在接收这条消息，无法更改。请先确认送达情况。")
             if item.get("delivery") == "verify" and action != "remove":
                 raise Conflict("送达状态不明，请先核对完整对话。")

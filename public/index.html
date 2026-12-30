@@ -10,6 +10,7 @@
   <link rel="preload" href="/fonts/dm-sans.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/style.css">
   <link rel="stylesheet" href="/office.css">
+  <link rel="stylesheet" href="/home.css">
   <link rel="stylesheet" href="/studio.css">
   <link rel="stylesheet" href="/voice.css">
   <script type="module" src="/app.js"></script>
@@ -42,6 +43,7 @@
         <div class="skybar">
           <div class="room-modes" id="roomModes" role="group" aria-label="选择房间"></div>
           <div class="scene-tools">
+            <button type="button" id="arrangeHome" class="home-config" aria-haspopup="dialog" aria-controls="homeEditor" aria-label="布置首页，拖拽选择前三个项目和常用任务" title="布置首页 · 拖拽选择前三个项目和常用任务"><svg class="ico"><use href="/icons.svg#layout-grid"></use></svg><span>布置首页</span></button>
             <button class="iconBtn" id="findToggle" aria-label="搜索办公室" aria-expanded="false" aria-controls="officeFind"><svg class="ico"><use href="/icons.svg#search"></use></svg></button>
             <label class="search" id="officeFind">
               <svg class="ico"><use href="/icons.svg#search"></use></svg>
@@ -54,6 +56,7 @@
             <button type="button" id="bigScene" class="iconBtn" aria-label="专注看办公室"></button>
           </div>
         </div>
+        <div id="quickTasks" role="group" aria-label="常用任务" hidden></div>
         <div class="scene" id="scene"></div>
         <div class="scene-bar">
           <div class="legend" id="legend"></div>
@@ -112,6 +115,31 @@
   <div id="hovercard" class="hovercard" role="tooltip" hidden></div>
   <div id="toast" class="toast" role="status" hidden></div>
   <dialog id="officePocket" aria-label="房间成员与任务动态"></dialog>
+  <dialog id="homeEditor" aria-labelledby="homeTitle">
+    <div class="home-heading">
+      <h2 id="homeTitle">布置首页</h2>
+      <button class="iconBtn" data-home-op="close" aria-label="关闭首页设置"><svg class="ico"><use href="/icons.svg#x"></use></svg></button>
+    </div>
+    <div class="home-tabs" role="group" aria-label="选择要排列的内容">
+      <button data-kind="rooms" aria-pressed="true">首页项目 <b></b></button>
+      <button data-kind="tasks" aria-pressed="false">常用任务 <b></b></button>
+    </div>
+    <p id="homeIntro"></p>
+    <div id="homeSlots" role="group" aria-label="前三个位置"></div>
+    <div class="home-search">
+      <label class="search"><svg class="ico"><use href="/icons.svg#search"></use></svg>
+        <input type="search" id="homeSearch" aria-label="搜索可选项目或任务" autocomplete="off" maxlength="130">
+      </label>
+      <span id="homeCount"></span>
+    </div>
+    <div id="homeChoices" role="group" aria-label="可选内容"></div>
+    <p id="homeFeedback" role="status"></p>
+    <div class="home-actions">
+      <button class="subtle-link" data-home-op="reset"><svg class="ico"><use href="/icons.svg#rotate-ccw"></use></svg>恢复默认</button>
+      <button class="btn" data-home-op="close">取消</button>
+      <button class="btn primary" id="saveHome" data-home-op="save">保存首页</button>
+    </div>
+  </dialog>
   <dialog id="drawer" aria-labelledby="drawerTitle"><div id="drawerContent"></div></dialog>
   <dialog id="modal" aria-labelledby="modalTitle"><div id="modalContent"></div></dialog>
   <dialog id="studio" aria-labelledby="studioTitle">
@@ -152,10 +180,10 @@
       <form id="composer" autocomplete="off" hidden>
         <div id="turnModes" hidden>
           <div role="group" aria-label="补充发送时机">
-            <button type="button" id="steerMode" data-timing="steer">本轮补充</button>
+            <button type="button" id="steerMode" data-timing="steer" title="本轮补充，直接引导正在进行的任务">引导当前轮</button>
             <button type="button" id="queueMode" data-timing="enqueue">排到下一轮</button>
           </div>
-          <span id="turnHint"></span>
+          <span id="turnHint" role="status"></span>
         </div>
         <div id="draftWarning" hidden>
           <span>轮次、发送方式或选项已变化，请核对草稿。</span>

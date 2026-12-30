@@ -92,9 +92,9 @@ export function districtBriefs(rooms,feed,canCompose){
     }
     const item=feed.activity.find(t=>t.roomKey===r.key)||r.rows[0]
     const label=html(r.label||r.name)
-    return `<div class="district-card theme-${r.theme}">
+    return `<div class="district-card theme-${r.theme}" data-space="${html(r.key)}">
       <div class="district-line">
-        <button class="district-title" data-room="${html(r.key)}" title="${html(r.name)}">${icon('folder')}<span>${label}</span></button>
+        <button class="district-title" data-room="${html(r.key)}" title="${html(r.name)} · 拖动交换位置">${icon('folder')}<span>${label}</span></button>
         ${canCompose?`<button data-compose="${html(r.name)}" class="district-link" aria-label="新任务 · ${label}">${icon('plus')}新任务</button>`:''}
       </div>
       <button class="district-report" data-task="${item.key}" title="${html(item.title)}">
@@ -115,6 +115,8 @@ function activityRow(t,data,work,review=false){
   const kids=data.children.get(t.key)?.filter(isAgent)||[]
   const count=kids.length
   const form=isAgent(t)?'子代理':t.branchKind==='question'?'追问':''
+  const guide=t.status==='running'&&t.provider==='codex'&&data.turnTools&&data.canCompose&&
+    !t.archived&&!t.parent&&t.branchKind==='main'
   const extra=count?`<span class="thread-count" title="${count} 个子代理">${icon('git-fork')}${count}</span>`:form?`<span class="thread-count">${form}</span>`:''
   return `<article data-card="${t.key}" class="activity-item theme-${data.themes.get(t.project)}">
       <div class="activity-line">
@@ -122,7 +124,7 @@ function activityRow(t,data,work,review=false){
           ${taskAvatar(t,35)}
           <span class="activity-main"><strong>${work.isNew(t)?'<i class="unread" title="新回复"></i>':''}${html(t.title)}</strong>
           <span class="row-meta"><span class="mini-status ${t.status}">${STATES[t.status]}</span>${extra}${time(t)}</span></span>
-        </button>${starButton(t,work.starred(t))}
+        </button>${guide?`<button class="open-guide" data-open-guide="${t.key}" title="打开对话，检查本轮能否接收引导" aria-label="引导任务 · ${html(t.title)}">引导</button>`:''}${starButton(t,work.starred(t))}
       </div>
       <button class="activity-brief" data-task="${t.key}">${html(brief(t))}</button>
       <div class="line-title activity-path"><button class="where" data-locate="${t.key}" title="在办公室中定位 ${html(t.project)}">${icon('folder')}<span>${html(label)}</span></button>
@@ -160,10 +162,13 @@ function member(t,data,work,depth,target){
   </div>`
 }
 function roster(r,data,work,target){
+  const primary=data.layout?.primary?.some(p=>p.project===r.name)
+  const arrange=primary?'调整首页位置':'放到首页'
   const head=`<div class="roster-head">
     <button class="iconBtn" data-deck="back" title="返回动态" aria-label="返回动态">${icon('arrow-left')}</button>
     <h2 title="${html(r.name)}">${html(r.label||r.name)}</h2>
-    <button class="iconBtn room-pin" aria-label="${r.pinned?'取消置顶':'置顶项目'}" title="${r.pinned?'取消置顶':'置顶项目'}" aria-pressed="${r.pinned}" data-pin-room="${r.key}">${icon(r.pinned?'pin-off':'pin')}</button>
+    <button class="iconBtn" data-home-room="${r.key}" aria-label="${arrange}" title="${arrange}">${icon('house')}</button>
+    ${primary&&data.layout.custom?'':`<button class="iconBtn room-pin" aria-label="${r.pinned?'取消置顶':'置顶项目'}" title="${r.pinned?'取消置顶':'置顶项目'}" aria-pressed="${r.pinned}" data-pin-room="${r.key}">${icon(r.pinned?'pin-off':'pin')}</button>`}
     <button class="iconBtn pocket-x" data-exit-deck="1" aria-label="收起面板">${icon('x')}</button>
     </div><div class="room-stats"><span>${r.main.length} 主任务 · ${r.agents.length} 子代理${r.questions.length?' · '+r.questions.length+' 追问':''}</span><span title="累计 Token，${r.usage.missing} 个会话缺少记录">${r.usage.known?compact(r.usage.total)+' Token':'用量未记录'}</span></div>`
   const body=r.main.map(t=>`<div class="family">${member(t,data,work,0,target)}

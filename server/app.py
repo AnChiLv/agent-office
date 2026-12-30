@@ -15,7 +15,7 @@ import signal
 import socket
 import urllib.parse
 
-from . import ide, references
+from . import home_layout, ide, references
 from .controls import MAX_REQUEST
 from .history import history
 from .runs import RunHub, Conflict
@@ -176,8 +176,11 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, hub.capabilities("refresh=1" in self.path))
         actions = ("/api/send", "/api/output", "/api/stop", "/api/interact", "/api/attach", "/api/changes",
                    "/api/references")
-        if self.command != "POST" or path not in ("/api/detail", "/api/open", "/api/edit", "/api/history", *actions):
+        if self.command != "POST" or path not in ("/api/detail", "/api/open", "/api/edit", "/api/history",
+                                                  "/api/home-layout", *actions):
             return self._error(404, "找不到此接口")
+        if path == "/api/home-layout" and (not origin or not self._local_account()):
+            return self._error(403, "只允许本机当前账户布置首页")
         if path in actions and (not hub.spaces or not origin or not self._local_account()):
             return self._error(403, "请在当前账户的本机网页中操作")
         if self.headers.get_content_type() != "application/json" or self.headers.get("Transfer-Encoding"):
@@ -186,6 +189,13 @@ class Handler(BaseHTTPRequestHandler):
         if n < 2 or n > (MAX_REQUEST if path in ("/api/send", "/api/interact") else 8192):
             return self._error(413, "请求长度有误")
         body = json.loads(self.rfile.read(n))
+        if path == "/api/home-layout":
+            try:
+                return self._json(200, home_layout.save(library, body))
+            except Conflict as exc:
+                return self._error(409, str(exc))
+            except ValueError as exc:
+                return self._error(400, str(exc))
         if path in actions:
             if not isinstance(body, dict):
                 return self._error(400, "无效的请求")

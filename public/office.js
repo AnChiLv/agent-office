@@ -54,6 +54,7 @@ export function createOffice({work,opts,goToTasks,showDetail,onPin,onMotion,toas
   const currentColumns=()=>{
     const w=scene.clientWidth
     if(home()&&group.main.length<=2)return w>=520?3:1
+    if(home()&&group.main.length===3&&rooms.length===4)return w>=845?4:w>=490?2:1
     if(inside&&w>=940)return 4
     return w>=835?3:w>=555?2:1
   }
@@ -154,6 +155,8 @@ export function createOffice({work,opts,goToTasks,showDetail,onPin,onMotion,toas
     const total=blocks.length
     const hub=!!home()
     $('panorama').classList.toggle('district-home',hub)
+    $('panorama').classList.toggle('four-doors',hub&&rooms.length===4)
+    $('panorama').classList.toggle('paired-doors',hub&&rooms.length===4&&columns===2)
     $('panorama').classList.toggle('district-inside',inside)
     strip.hidden=!hub||!rooms.length||!!query
     contents('districtBriefs',strip.hidden?'':districtBriefs(rooms,feed,data.canCompose))
@@ -545,5 +548,10 @@ export function createOffice({work,opts,goToTasks,showDetail,onPin,onMotion,toas
   // A modal reader already fills the window. Stop canvas work while it is open.
   const dialogWatch=new MutationObserver(animate)
   for(const dialog of document.querySelectorAll('dialog'))dialogWatch.observe(dialog,{attributes:true,attributeFilter:['open']})
-  return {update,clear,click,openRoom,sleep,animate,hideTip,closeMenu,keydown,refreshPanel}
+  function showHome(){
+    inside=false;room=null;target=null;tower=false;page=0;active='activity';order=[]
+    closePocket()
+    setMode('all')
+  }
+  return {update,clear,click,openRoom,sleep,animate,hideTip,closeMenu,keydown,refreshPanel,showHome}
 }

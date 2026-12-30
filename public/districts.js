@@ -16,7 +16,7 @@ export function splitDistricts(rooms,layout){
   }
   if(!main.length)return null
   // A pin can only change order inside its own level.
-  main.sort((a,b)=>Number(b.pinned)-Number(a.pinned)||(a.pinned?a.pinIndex-b.pinIndex:0))
+  if(!layout.custom)main.sort((a,b)=>Number(b.pinned)-Number(a.pinned)||(a.pinned?a.pinIndex-b.pinIndex:0))
   const label=typeof layout.other==='string'&&layout.other.trim()||'其他'
   return {main,other:[...byName.values()],label}
 }

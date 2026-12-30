@@ -23,5 +23,6 @@ playwright-report/
 /auth.json
 /labels.json
 /workspaces.json
+/home-layout.json
 /origins.json
 /ide.window

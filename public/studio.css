@@ -94,7 +94,7 @@
 #runControls select{display:block;margin-top:6px;width:100%;height:38px;line-height:1.4;padding:7px 8px;border-radius:8px;text-overflow:ellipsis;color:var(--text);font-size:13px;font-weight:510}
 #runControls select:disabled{color:var(--body);background:#f4f6f3;opacity:1;cursor:default}
 .compose-foot{gap:12px;justify-content:space-between;margin-top:3px}
-#runHint{font-size:12.5px;color:#53645b;line-height:1.55}
+#runHint{font-size:12.5px;color:#53645b;line-height:1.55;min-width:0;overflow-wrap:anywhere}
 #submitPrompt{flex:none;padding:10px 18px}
 #submitPrompt .ico{width:16px}
 #engineWarning{padding:9px 12px;background:#fff5e6;color:#804621;border-radius:9px;font-size:12.5px;gap:6px;justify-content:space-between;overflow-wrap:anywhere}
@@ -174,7 +174,10 @@
 #turnModes [role=group]{border-radius:10px;gap:2px;padding:3px;background:#f0f4f0}
 #turnModes button{color:#536259;padding:6px 13px;border-radius:8px;font-size:13px;font-weight:600;line-height:1.45}
 #turnModes button[aria-pressed=true]{background:white;color:#17573e;box-shadow:0 1px 3px #194a3826}
+#turnModes #steerMode[aria-pressed=true]{color:white;background:var(--green-dark)}
+#turnModes #steerMode:not([aria-pressed=true]):hover{color:#17573e;background:#ddecdf}
 #turnHint{color:var(--weak);font-size:12px}
+#turnHint.received{color:var(--green-dark);font-weight:580}
 #turnModes:not([hidden])~.compose-box{background:white}
 #draftWarning{color:#794520;background:#fff5e5;justify-content:space-between;padding:9px 13px;border-radius:8px;font-size:13px}
 #draftWarning button{white-space:nowrap;text-decoration:underline}
@@ -210,7 +213,16 @@
 .queue-status.caution{color:#814614;background:#fff1d7}
 .queue-list p{white-space:pre-wrap;margin:8px 0;max-height:190px;overflow-y:auto}
 .queue-actions{gap:4px;flex-wrap:wrap}
+.queue-actions [data-op=guide]{background:#eaf5ed;color:var(--green-dark);padding:6px 10px}
+.queue-actions [data-op=guide]:is(:hover,[aria-expanded=true]){background:#d6eadb}
 .queue-actions [data-op=remove]{margin-left:auto;color:#923e32;font-size:13px}
+.queue-guide{display:grid;grid-template-columns:minmax(0,1fr);gap:5px;background:#f2f8f3;border:1px solid #d7e9dc;border-radius:11px;padding:13px 15px;margin-top:9px;font-size:13px;color:#224d37;scroll-margin-block:65px 12px}
+.queue-guide strong{font-weight:630}
+.queue-guide>div:not(.form-actions){display:flex;gap:2px 10px;flex-wrap:wrap}
+.queue-guide>div small{min-width:6em}
+.queue-guide .guide-access{color:#814614;background:#fff1d7;border-radius:7px;padding:5px 9px}
+.queue-guide .form-actions{margin-top:4px;flex-wrap:wrap}
+.queue-guide .btn{font-size:13px;padding:7px 13px}
 .queue-verify{padding:8px 12px;border-radius:10px;font-size:13px;color:#814614;background:#fff5e4}
 .queue-verify summary{cursor:pointer;font-weight:580}
 .queue-verify small{display:block;margin:6px 0 10px;color:inherit}
@@ -232,13 +244,20 @@
   #turnContents textarea{font-size:16px}
   #queueEdit .form-actions .btn{padding-inline:10px;font-size:13px}
   #turnProblem{padding:10px 15px}
-  #turnHint{display:none}
+  #turnHint{font-size:11.5px}
+  .queue-guide{padding:10px 12px}
   #turnModes{gap:6px}
   #turnModes button{padding:5px 10px}
   #studioRunLine{column-gap:7px;row-gap:5px;padding-block:7px}
   #studioRunLine #runState{font-size:12px}
   .turn-pill{font-size:12px;padding:5px 7px}
   .studio-tools .iconBtn{min-width:28px;width:28px}
+}
+@media(max-width:390px){
+  .queue-actions{gap:2px}
+  .queue-actions [data-op=guide]{padding:6px 7px}
+  .queue-actions [data-op=guide] .ico{display:none}
+  #turnModes button{padding-inline:8px}
 }
 @media(max-height:560px){
   #studio:is([data-mode=history],[data-mode=job]) .studio-shell{overflow-y:auto}

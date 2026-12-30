@@ -22,21 +22,27 @@ function planView(c){
 function queueLabel(c){
   const count=c?.pending.length
   if(!count)return {}
+  const sending=c.pending.some(v=>v.delivery==='starting'||v.delivery==='guiding')
   const status=c.pending.some(v=>v.delivery==='verify')?'待核对':
-    !c.canQueue?'已暂停':c.pending.some(v=>v.held)?'有暂停项':''
+    !c.canQueue&&!sending?'已暂停':c.pending.some(v=>v.held)?'有暂停项':''
   if(status)return {text:'队列 '+count+' · '+status,caution:true}
-  return {text:(c.pending.some(v=>v.delivery==='starting')?'发送中 ':'待发送 ')+count}
+  return {text:(sending?'发送中 ':'待发送 ')+count}
+}
+
+function canGuide(c,item){
+  return c?.canGuide===true&&c.canSteer&&c.canQueue&&!c.question&&!item.held&&!item.delivery&&
+    item.editable&&!item.imageCount&&!item.images?.length&&!!item.text?.trim()
 }
 
 function queueView(c,drafts){
   const rows=c.pending.map((v,i)=>{
     const action=(a,label,name,disabled=false)=>`<button type="button" class="iconBtn" data-op="${a}" aria-label="${label}第 ${i+1} 条" title="${label}" ${disabled?'disabled':''}>${icon(name)}</button>`
-    const verify=v.delivery==='verify',starting=v.delivery==='starting'
+    const verify=v.delivery==='verify',starting=v.delivery==='starting',guiding=v.delivery==='guiding'
     const held=v.held&&!v.delivery,paused=held||!c.canQueue
     const draft=held&&drafts.get(v.ref)?.version===v.version
-    const status=verify?'待核对':starting?'正在启动':draft?'已暂停 · 有草稿':paused?'已暂停':'待发送'
+    const status=verify?'待核对':guiding?'正在引导':starting?'正在启动':draft?'已暂停 · 有草稿':paused?'已暂停':'待发送'
     const movable=j=>c.pending[j]&&!c.pending[j].delivery&&!c.pending[j].held
-    const actions=starting?'':verify?`
+    const actions=starting||guiding?'':verify?`
       <details class="queue-verify">
         <summary>可能已送达，请先核对对话再移除</summary>
         <small>移除记录不会撤回已送达的消息。请勿重复发送。</small>
@@ -46,15 +52,18 @@ function queueView(c,drafts){
         ${action('copy','复制','copy')}
         ${held?'<button type="button" class="subtle-link" data-op="edit">'+icon('pencil')+'继续编辑</button>':
           c.canQueue&&v.editable?action('edit','暂停并编辑','pencil'):''}
+        ${canGuide(c,v)?`<button type="button" class="subtle-link" data-op="guide" aria-expanded="false"
+          aria-label="现在引导第 ${i+1} 条" title="按当前轮的设置直接发送">${icon('send')}现在引导</button>`:''}
         <button type="button" class="subtle-link" data-op="remove">撤回</button>
       </div>`
     return `<li data-ref="${html(v.ref)}" data-version="${html(v.version)}">
       <div class="queue-meta"><b>${i+1}</b><small>${html(settings(v.options))}</small>
-        <span class="queue-status${verify||paused&&!starting?' caution':''}">${status}</span></div>
+        <span class="queue-status${verify||paused&&!starting&&!guiding?' caution':''}">${status}</span></div>
       <p>${html(v.text)}</p>
       ${actions}</li>`
   }).join('')
   const message=!rows?'暂无待发送内容。':c.pending.some(v=>v.delivery==='verify')?'部分消息可能已送达，请先核对对话，避免重复发送。':
+    c.pending.some(v=>v.delivery==='guiding')?'正在等待本轮引导回执，请勿重复发送。':
     c.pending.some(v=>v.delivery==='starting')?'正在等待客户端确认，暂时无法撤回队首消息。':
     !c.canQueue?'队列已暂停。未发送的内容可复制后手动继续。':
     c.pending.some(v=>v.held)?'轮到暂停项时，后续消息也会等待。可继续编辑或撤回。':
@@ -74,10 +83,11 @@ function askView(q){
     <div class="form-actions"><button class="btn primary" type="submit">提交答复</button></div></form>`
 }
 
-export function createTurnPanel({interact,toast,copy,saveNote,loadChanges,stopVoice,insertDraft}){
+export function createTurnPanel({interact,toast,copy,saveNote,loadChanges,stopVoice,insertDraft,steerTarget}){
   const panel=$('turnPanel'),body=$('turnContents')
-  let control=null,tab='',task=null,version='',busy=false,generation=0,edit=null
+  let control=null,tab='',task=null,version='',busy=false,generation=0,edit=null,guide=null
   const drafts=new Map()
+  let guiding=null
   const queued=ref=>control?.pending.find(v=>String(v.ref)===String(ref))
   function heldItem(){
     const item=edit&&queued(edit.ref)
@@ -88,6 +98,7 @@ export function createTurnPanel({interact,toast,copy,saveNote,loadChanges,stopVo
     $('turnProblem').hidden=!msg
   }
   function render(){
+    guide=null
     if(tab==='note'&&task){
       body.innerHTML=`<form id="noteForm" class="stacked" data-key="${task.key}" autocomplete="off">
         <label>记录任务背景、验收标准或待办<textarea rows="7" maxlength="2000" name="description" placeholder="下次接手时需要知道什么？">${html(task.description||'')}</textarea></label>
@@ -109,8 +120,9 @@ export function createTurnPanel({interact,toast,copy,saveNote,loadChanges,stopVo
   function signature(){
     if(!control)return ''
     if(tab==='ask')return control.question?.ref||''
-    if(tab==='queue')return JSON.stringify([control.turn,control.canQueue,
-      control.pending.map(r=>[r.ref,r.version,r.held,r.delivery,r.editable])])
+    if(tab==='queue')return JSON.stringify([control.subject,control.turn,control.canQueue,
+      control.canGuide,control.canSteer,!!control.question,control.canGuide&&steerTarget(),
+      control.pending.map(r=>[r.ref,r.version,r.held,r.delivery,r.editable,r.imageCount])])
     return JSON.stringify([control.plan,control.files,control.changeCount])
   }
   function open(kind){
@@ -128,7 +140,41 @@ export function createTurnPanel({interact,toast,copy,saveNote,loadChanges,stopVo
     b.hidden=!label
     b.textContent=label||''
   }
+  function cancelGuide(focus=false){
+    if(!guide)return
+    const {trigger,box}=guide
+    guide=null
+    box.remove()
+    trigger.setAttribute('aria-expanded','false')
+    if(focus)trigger.focus()
+  }
+  function reviewGuide(trigger,item){
+    if(guide?.trigger===trigger)return cancelGuide(true)
+    cancelGuide()
+    problem()
+    const to=steerTarget(),box=document.createElement('div')
+    const access=item.options.access===to.access?'':to.access==='workspace-write'?
+      '本轮可编辑项目，原排队权限为只读。':'本轮只读，无法按排队设置编辑项目。'
+    box.className='queue-guide'
+    box.setAttribute('role','group')
+    box.setAttribute('aria-label','核对本轮引导')
+    box.innerHTML=`<strong>现在引导${html(to.label)}？</strong>
+      <div><small>原排队设置</small>${html(settings(item.options))}</div>
+      <div><small>沿用本轮设置</small>${html(to.settings)}</div>
+      ${access?`<strong class="guide-access">${access}</strong>`:''}
+      <small>确认送达后移出队列。核对期间，原排队仍有效。</small>
+      <div class="form-actions">
+        <button type="button" class="btn" data-op="cancel-guide">取消</button>
+        <button type="button" class="btn primary" data-op="confirm-guide">确认引导</button>
+      </div>`
+    guide={ref:item.ref,signature:signature(),trigger,box}
+    trigger.setAttribute('aria-expanded','true')
+    trigger.closest('li').append(box)
+    box.querySelector('[data-op=cancel-guide]').focus({preventScroll:true})
+    box.scrollIntoView({block:'nearest'})
+  }
   function beginEdit(item){
+    guide=null
     edit={ref:item.ref,version:item.version}
     const draft=drafts.get(item.ref)
     body.innerHTML=`<form class="stacked" id="queueEdit" data-ref="${html(item.ref)}" data-version="${html(item.version)}" autocomplete="off">
@@ -177,6 +223,7 @@ export function createTurnPanel({interact,toast,copy,saveNote,loadChanges,stopVo
       problem('当前问题已关闭。你的草稿保留在面板内。')
       return
     }
+    if(guide)problem('轮次、设置或队列已更新，请重新核对后引导。')
     render()
   }
   function close(){
@@ -190,7 +237,7 @@ export function createTurnPanel({interact,toast,copy,saveNote,loadChanges,stopVo
     if(panel.contains($('toast')))$('studio').append($('toast'))
     body.replaceChildren()
     problem()
-    generation++;edit=tab=null;busy=false
+    generation++;edit=guide=tab=null;busy=false
   }
   function reset(){
     close()
@@ -200,8 +247,10 @@ export function createTurnPanel({interact,toast,copy,saveNote,loadChanges,stopVo
   async function change(action,extra,success){
     if(busy)return
     const gen=generation
+    const destination=action==='guide'?steerTarget().label:''
+    if(destination)guiding=extra.ref
     busy=true
-    problem(action==='hold'?'正在确认暂停，请稍候…':'')
+    problem(destination?'正在引导'+destination+'，等待回执…':action==='hold'?'正在确认暂停，请稍候…':'')
     const controls=[...body.querySelectorAll('button:enabled,textarea:enabled')]
     controls.forEach(b=>b.disabled=true)
     try{
@@ -218,13 +267,19 @@ export function createTurnPanel({interact,toast,copy,saveNote,loadChanges,stopVo
       }
       if(action==='replace'||action==='remove')drafts.delete(extra.ref)
       if(action==='replace')success=control?.canQueue?'已保存并恢复排队':'已保存到暂停队列，请复制后手动继续'
+      if(destination){
+        problem()
+        success=destination+'已收到引导，已移出队列'
+      }
       edit=null
       if(action==='answer'||action==='note'||!control?.pending.length)close()
       else render()
       toast(success)
     }catch(e){
-      if(gen===generation)problem(e.message||'没有收到回执，请先核对任务进展。')
+      if(gen===generation)problem(destination?destination+' · '+(e.status?e.message:'未收到有效回执，请先核对对话和队列，避免重复发送。'):
+        e.message||'没有收到回执，请先核对任务进展。')
     }finally{
+      if(destination&&guiding===extra.ref)guiding=null
       if(gen===generation){
         controls.forEach(b=>b.disabled=false)
         busy=false
@@ -345,6 +400,18 @@ export function createTurnPanel({interact,toast,copy,saveNote,loadChanges,stopVo
       return problem('队列已更新，请重新核对。')
     }
     const {ref,version}=item
+    if(action==='cancel-guide')return cancelGuide(true)
+    if(action==='guide'||action==='confirm-guide'){
+      if(guiding===ref)return problem('正在等待这条消息的引导回执。')
+      if(!canGuide(control,item)||action==='confirm-guide'&&
+        (guide?.ref!==ref||guide.signature!==signature()||!guide.box.contains(b))){
+        render()
+        return problem('轮次、设置或队列已更新，请重新核对后引导。')
+      }
+      if(action==='guide')return reviewGuide(b,item)
+      cancelGuide()
+      return change('guide',{ref,version})
+    }
     if(item.delivery){
       if(item.delivery==='verify'&&action==='confirm-remove')change('remove',{ref,version},'已移除核对记录')
       return

@@ -19,7 +19,7 @@ from .events import error_detail, LIVE_CHARS, lines
 from .library import plain, safe_number
 from .public_text import clean_text, visible
 
-CLIENT = {"clientInfo": {"name": "agent_office", "title": "Agent Office", "version": "2.1.0"},
+CLIENT = {"clientInfo": {"name": "agent_office", "title": "Agent Office", "version": "2.2.0"},
           "capabilities": {"experimentalApi": True}}
 
 STAGES = {
@@ -145,7 +145,7 @@ class LiveClient:
             except (ValueError, OSError):
                 self.waiters.pop(ident, None)
                 raise Uncertain("连接已中断，请先在完整对话中确认这条补充是否已送达。") from None
-        if not done.wait(8) or not ack:
+        if not done.wait(8) or ack.get("ok") is None:
             raise Uncertain("没有收到确认，请先核对当前对话，避免重复发送。")
         if not ack["ok"]:
             raise Conflict("当前轮次已结束或客户端拒绝补充，未转为下一轮。")
@@ -174,8 +174,15 @@ class LiveClient:
         rid = event["id"]
         if rid in self.waiters:
             done, ack, prompt, image_count = self.waiters.pop(rid)
-            ack["ok"] = (not event.get("error") and not self.terminal and
-                         (event.get("result") or {}).get("turnId") == self.turn_id)
+            # A missing or mismatched turn ID is not proof of non-delivery.
+            result = event.get("result")
+            if event.get("error") and "result" not in event:
+                ack["ok"] = False
+            elif (not event.get("error") and not self.terminal and isinstance(result, dict)
+                  and result.get("turnId") == self.turn_id):
+                ack["ok"] = True
+            else:
+                ack["ok"] = None
             if ack["ok"]:
                 self.t.add("prompt", prompt, image_count)
                 self.job.phase = "已收到补充，继续处理"

@@ -65,10 +65,10 @@ function row(m,p){
 export function createStudio({api,toast,copy,getSnapshot,refresh}){
   const dialog=$('studio'),form=$('composer'),input=$('runPrompt'),log=$('studioLog')
   const voice=attachVoice({input,button:$('speak'),hint:$('voiceNote')})
-  const panel=createTurnPanel({interact,toast,copy,saveNote,insertDraft,stopVoice:voice.stop,
+  const panel=createTurnPanel({interact,toast,copy,saveNote,insertDraft,steerTarget,stopVoice:voice.stop,
     loadChanges:c=>api('changes',{id:c.subject,turn:c.turn,nonce:caps.nonce})})
   let control=null,timing='',draftContext=null,attachTimer,attachment='',stage='',confirmTurn=''
-  let deliveryError=''
+  let deliveryError='',guidedTurn='',guidingLabel=''
   let generation=0,mode='',task=null,project='',provider='',caps=null,job=null
   let cursor=null,history=[],partial=false,live=[],loading=false,sending=false,stopConfirm=false
   let timeout,loadTimer,lastKnown=0
@@ -87,6 +87,14 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
   const turnId=c=>c?JSON.stringify([c.origin,c.subject,c.turn,provider,project,workspace()?.path]):''
   const target=()=>turnInput()?turnId(control):''
   const action=()=>turnInput()?timing:mode==='new'?'new':'continue'
+  function steerTarget(){
+    if(control?.origin==='ide')return {label:'IDE 本轮',settings:'沿用原 IDE 的模型和权限，可超出项目范围'}
+    const label=job?.round?'第 '+job.round+' 轮':'当前轮'
+    const access=job?.access
+    const settings=[job?.model,job?.effort,speeds[job?.speed]||(job?.speed==='inherit'?'沿用速度':''),
+      access==='workspace-write'?'项目内编辑':'只读'].filter(Boolean).join(' · ')
+    return {label,settings,access}
+  }
   const readOptions=()=>({model:$('runModel').value,effort:$('runEffort').value,
     speed:$('runSpeed').value,access:$('runAccess').value})
   const context=()=>({target:target(),action:action(),options:action()==='enqueue'?readOptions():null})
@@ -161,7 +169,7 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
     show('studioTab',false)
     $('studioTab').removeAttribute('href')
     pictures.reset()
-    control=draftContext=null;attachment=timing=stage=confirmTurn=deliveryError=''
+    control=draftContext=null;attachment=timing=stage=confirmTurn=deliveryError=guidedTurn=guidingLabel=''
     show('turnModes',false);show('draftWarning',false);show('runControls',true);show('jumpLatest',false)
     input.placeholder='输入任务内容，也可以点麦克风听写…'
     input.setAttribute('aria-label','任务内容')
@@ -376,6 +384,7 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
     const changed=stage!==label
     if(changed){
       stage=label
+      guidedTurn=''
       stopConfirm=false;confirmTurn=''
     }
     if(changed||!timing&&c||timing==='steer'&&!c?.canSteer||timing==='enqueue'&&!c?.canQueue){
@@ -457,18 +466,22 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
     show('runControls',!now)
     show('draftWarning',changedTurn())
     $('keepDraft').textContent=now?'用作本轮补充':liveMode?'用作排队草稿':'转为下一轮草稿'
-    input.placeholder=now?'补充背景、修改要求或提醒注意事项…':liveMode?'本轮成功后，把这条要求作为下一轮发送…':
+    input.placeholder=now?'补充本轮要求，例如“先检查原因，暂时别改文件”…':liveMode?'本轮成功后，把这条要求作为下一轮发送…':
       task?'继续这段对话…':'输入任务内容，也可以点麦克风听写…'
-    input.setAttribute('aria-label',now?'补充任务描述':liveMode?'下一轮任务描述':'任务内容')
+    input.setAttribute('aria-label',now?'引导当前轮，补充任务要求':liveMode?'下一轮任务描述':'任务内容')
     if(!liveMode)return false
-    const ide=control.origin==='ide'
+    const {label}=steerTarget()
+    $('steerMode').title='本轮补充 · 直接发给'+label+'，不会新开一轮'
     for(const [id,action,can] of [['steerMode','steer',control.canSteer],['queueMode','enqueue',control.canQueue]]){
       show(id,can)
       $(id).disabled=sending
       $(id).setAttribute('aria-pressed',String(timing===action))
     }
-    $('turnHint').textContent=now?(ide?'发送到正在运行的 IDE 会话':'直接交给当前任务处理'):
-      control.canSteer?'本轮成功后按顺序发送':'此客户端仅支持下一轮发送'
+    const received=now&&guidedTurn===stage&&!input.value.trim()&&!sending
+    const hint=guidingLabel?guidingLabel+' · 发送中':now?label+' · '+(received?'已收到引导':'直接补充'):
+      control.canSteer?'本轮成功后发送':'仅支持排队'
+    if($('turnHint').textContent!==hint)$('turnHint').textContent=hint
+    $('turnHint').classList.toggle('received',received)
     return now
   }
   function updateButton(){
@@ -488,11 +501,10 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
       provider==='gemini'?'使用 Antigravity 规划模式':'本轮只读'
     const tier=$('runSpeed').value==='inherit'?task?.speed||job?.speed:$('runSpeed').value
     const speed=['fast','ultrafast'].includes(tier)?' · 快速模式会增加用量':''
-    $('runHint').textContent=now?(control.origin==='ide'?'沿用原 IDE 的模型和权限，可超出项目范围':
-      [job.model,job.effort,speeds[job.speed],job.access==='workspace-write'?'项目内编辑':'只读'].filter(Boolean).join(' · ')):
+    $('runHint').textContent=now?steerTarget().settings:
       (turnInput()?safety.replace('本轮','下一轮'):safety)+speed
     $('submitPrompt').disabled=blocked||!!problem||(!now&&!base.ready)||!input.value.trim()||sending||changedTurn()||(active()&&!turnInput())||!!lockReason()
-    $('submitPrompt').querySelector('span').textContent=sending?'发送中…':now?'发送补充':turnInput()?'加入队列':task?'继续对话':'发送任务'
+    $('submitPrompt').querySelector('span').textContent=sending?'发送中…':now?'发送引导':turnInput()?'加入队列':task?'继续对话':'发送任务'
     input.readOnly=sending
     $('speak').disabled=sending
     $('promptSize').textContent=input.value.length>2000?input.value.length.toLocaleString()+' / 32,000':'Ctrl / ⌘ + Enter'
@@ -737,8 +749,22 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
   async function interact(action,details,id=requestId()){
     const gen=generation,c=control
     if(!c)throw Error('会话已更新，请重新查看。')
-    const result=await api('interact',{subject:c.subject,turn:c.turn,nonce:caps.nonce,id,action,...details})
+    const steering=action==='steer'||action==='guide'
+    let result
+    try{
+      result=await api('interact',{subject:c.subject,turn:c.turn,nonce:caps.nonce,id,action,...details})
+      // Older direct supplements acknowledge only the request ID and action.
+      // Moving a queued item also requires a receipt for the exact item and turn.
+      const wrongTurn=(action==='guide'||result?.turn!=null)&&result?.turn!==c.turn
+      const wrongItem=action==='guide'&&result?.ref!==details.ref
+      if(steering&&(result?.id!==id||result.action!==action||wrongTurn||wrongItem))
+        throw Error('引导回执不匹配，请先核对对话，避免重复发送。')
+    }catch(e){
+      if(current(gen)&&action==='guide'&&active())schedule(gen,0)
+      throw e
+    }
     if(!current(gen))return
+    if(steering&&turnId(c)===stage)guidedTurn=stage
     if(c.origin==='web'&&job){
       try{
         const next=await api('output',{nonce:caps.nonce,id:job.id,revision:0})
@@ -750,6 +776,9 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
       }catch{
         if(current(gen)&&active())schedule(gen)
       }
+      // A confirmed guide must not be offered again if the output refresh failed.
+      if(current(gen)&&action==='guide'&&control?.subject===c.subject&&control.pending.some(v=>v.ref===details.ref))
+        setControl({...control,pending:control.pending.filter(v=>v.ref!==details.ref)})
     }else if(c.origin==='ide'){
       refresh()
       if(current(gen)&&task?.key===c.subject)readPage()
@@ -758,6 +787,8 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
   }
   async function supplement(options){
     const gen=generation,action=timing,c=control,key=draftKey()
+    const {label}=steerTarget()
+    const destination=()=>c.origin==='ide'&&control?.turn!==c.turn?'提交时的 IDE 轮次':label
     const images=pictures.current()
     const extra={prompt:input.value,...(action==='enqueue'?options:pictures.payload())}
     const signature=JSON.stringify([action,c.turn,extra])
@@ -767,6 +798,7 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
     if(!draft)return
     if(draft.signature!==signature)Object.assign(draft,{signature,id:requestId()})
     sending=true
+    guidingLabel=action==='steer'?label:''
     deliveryError=''
     updateButton()
     note('studioError','')
@@ -781,16 +813,18 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
       if(action==='enqueue'){
         $('runAccess').value='read-only'
         toast('已加入队列 · '+ack.count+' 条待发送')
-      }else toast('客户端已收到本轮补充')
+      }else toast(destination()+'已收到引导')
     }catch(e){
       if(!current(gen))return
       if(c.origin==='ide'&&e.status===409)connect(gen)
       input.value=extra.prompt
       draftContext=draft.context
-      deliveryError=e.status?e.message:'没有收到确认，请先核对对话，避免重复发送。'
+      const reason=e.status?e.message:'未收到有效回执，请先核对对话，避免重复发送。'
+      deliveryError=action==='steer'?destination()+' · '+reason+' 草稿已保留。':reason
       note('studioError',deliveryError)
     }finally{
       if(current(gen)){
+        guidingLabel=''
         sending=false
         updateButton()
         if(!form.hidden)input.focus({preventScroll:true})
@@ -879,6 +913,7 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
   }
   form.addEventListener('submit',e=>{e.preventDefault();e.stopPropagation();submit()})
   input.addEventListener('input',()=>{
+    if(input.value.trim())guidedTurn=''
     if(deliveryError){deliveryError='';note('studioError',job?.error||job?.notice||'')}
     saveDraft()
     updateButton()

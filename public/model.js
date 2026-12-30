@@ -174,7 +174,7 @@ export function primaryProject(data,name){
   return data.layout?.primary?.find(r=>r.project===name)
 }
 export function projectLabel(data,name){
-  return primaryProject(data,name)?.label||name
+  return primaryProject(data,name)?.label||data.layout?.aliases?.find(r=>r.project===name)?.label||name
 }
 
 export function selectTasks(data,filters,expanded=new Set()) {
@@ -208,7 +208,11 @@ export function selectTasks(data,filters,expanded=new Set()) {
     tokens:(a,b)=>(b.tokens??-1)-(a.tokens??-1)||byRecent(a,b),
     lowTokens:(a,b)=>(a.tokens??Infinity)-(b.tokens??Infinity)||byRecent(a,b),
   }
-  out.sort(order[sort]||byPriority)
+  const priorityKeys=sort==='priority'?data.quickTasks:[]
+  if(priorityKeys?.length){
+    const rank=new Map(priorityKeys.map((t,i)=>[t.key,i]))
+    out.sort((a,b)=>(rank.get(a.key)??3)-(rank.get(b.key)??3)||order.priority(a,b))
+  }else out.sort(order[sort]||byPriority)
   const expandedRows=rows=>flat?rows:rows.flatMap(t=>expanded.has(t.key)?[t,...(data.children.get(t.key)||[])]:[t])
   return {out,flat,expandedRows}
 }

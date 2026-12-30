@@ -40,12 +40,14 @@ Sign in to Codex CLI or Antigravity CLI directly on the server. Sending uses you
 | UI | Action |
 | --- | --- |
 | 办公室 | Click characters for task details, room signs for team members, and the mailbox for issues |
+| 布置首页 | Drag up to three projects and three separate main-task shortcuts into place. Use 保存首页 to keep them for this account. Remaining projects stay in 其他 |
 | 全部任务 | Search and filter the task list |
 | 用量统计 | View cumulative token usage by client and project |
 | 新任务 | Choose a workspace, client, model, speed, effort and access mode |
 | 完整对话与继续任务 | Read or export the public conversation and resume eligible main threads |
 | 最近网页任务 | Reopen a web run after closing the window or reloading the browser |
-| 本轮补充 | Add context to the current Codex turn. Compatible web runs accept pasted images. A loaded IDE turn keeps its existing permissions |
+| 引导当前轮 | Add context to the current Codex turn. Compatible web runs accept pasted images. A loaded IDE turn keeps its existing permissions |
+| 现在引导 | Send one queued text message to the active Codex turn after checking its current access settings. A matching receipt removes that entry from the queue |
 | 排到下一轮 | Queue a text follow-up for a web task. Reorder, edit or withdraw messages in 待发送. Stopping or failure pauses delivery |
 | 任务备注 | Save a searchable local note without sending it to a model |
 | 回答问题 | Answer a non-secret request from a web Codex task |

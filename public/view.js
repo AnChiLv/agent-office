@@ -173,8 +173,9 @@ export function tokenBreakdown(t) {
 export function details(t,data,expandedReply=false,work=null) {
   const owned=data.runs?.find(r=>r.status==='running'&&r.key===t.key)
   const canContinue=data.canCompose&&!t.parent&&!t.archived&&t.branchKind==='main'
-  const chatLabel=!data.turnTools&&t.status==='running'?'查看完整对话':owned?.needsInput?'回答问题并继续任务':owned?'查看对话与补充要求':
-    !canContinue?'查看完整对话':t.status==='running'?(t.provider==='codex'?'查看对话与补充要求':'查看完整对话'):'完整对话与继续任务'
+  const chatLabel=!data.turnTools&&t.status==='running'?'查看完整对话':owned?.needsInput?'回答问题并继续任务':
+    owned?(t.provider==='codex'?'查看对话与引导任务':'查看对话与排队'):
+    !canContinue?'查看完整对话':t.status==='running'?(t.provider==='codex'?'查看对话与引导任务':'查看完整对话'):'完整对话与继续任务'
   const parent=t.parent&&(data.map.get(t.parent)||data.map.get(t.root))
   const kids=data.direct.get(t.key)||[]
   const team=data.children.get(t.key)||[]
@@ -185,9 +186,12 @@ export function details(t,data,expandedReply=false,work=null) {
   const rollup=sumUsage([t,...team])
   const entry=(label,value,rem='')=>`<div><dt>${label}</dt><dd>${value}${rem}</dd></div>`
   const pinned=data.pins.includes(t.roomKey)
+  const manual=data.layout?.custom&&data.layout.primary.some(item=>item.project===t.project)
+  const shortcut=!t.archived&&!t.parent&&t.branchKind==='main'?
+    `<button type="button" class="iconBtn" data-home-task="${t.key}" title="设置首页常用任务" aria-label="设置首页常用任务">${icon('house')}</button>`:''
   const title=roleName(t)+'详情'+tag
   return `<div class="drawer-inner">
-    <div class="dialog-head"><span>${title}</span><div class="drawer-tools">${starButton(t,work?.starred(t))}${iconButton('close','x','关闭详情')}</div></div>
+    <div class="dialog-head"><span>${title}</span><div class="drawer-tools">${shortcut}${starButton(t,work?.starred(t))}${iconButton('close','x','关闭详情')}</div></div>
     <div class="detail-body">
       <div class="identity">${taskAvatar(t,52)}
         <div><strong class="by-role ${t.provider}">${ROLES[t.provider]}</strong>${t.source!==ROLES[t.provider]?`<span> · ${html(t.source)}</span>`:''}</div>
@@ -195,7 +199,8 @@ export function details(t,data,expandedReply=false,work=null) {
       </div>
       <h2 id="drawerTitle">${html(t.title)}</h2>
       <div class="line-title small">
-        ${projectName(t,data)}<button class="subtle-link pin-button" aria-pressed="${pinned}" data-action="pin">${icon(pinned?'pin-off':'pin')}${pinned?'取消置顶':'置顶项目'}</button>
+        ${projectName(t,data)}${manual?`<button class="subtle-link pin-button" data-home-room="${t.roomKey}">${icon('layout-grid')}调整位置</button>`:
+          `<button class="subtle-link pin-button" aria-pressed="${pinned}" data-action="pin">${icon(pinned?'pin-off':'pin')}${pinned?'取消置顶':'置顶项目'}</button>`}
         <button class="subtle-link" data-action="edit">${icon('pencil')}编辑</button>
       </div>
       <div class="summary-box">

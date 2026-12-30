@@ -13,8 +13,8 @@ import tempfile
 import threading
 import time
 
-from . import engines, workspaces
-from .controls import (RUN_ID, Conflict, Outbox, Receipts, check_action, check_images, prompt_text, stamp,
+from . import engines, home_layout, workspaces
+from .controls import (RUN_ID, Conflict, Uncertain, Outbox, Receipts, check_action, check_images, prompt_text, stamp,
                        CHOICES as TURN_OPTIONS)
 from .events import Transcript, lines, error_detail
 from .library import plain
@@ -52,6 +52,9 @@ class Job:
         self.change_chars = 0
         self.receipts = Receipts()
         self.outbox = Outbox()
+        # A turn can finish immediately after a steer acknowledgement. Do not
+        # let the worker start the queued entry before that receipt is applied.
+        self.guidance = threading.Lock()
         self.submission = None
         self.supports_images = False
         self.writer = None
@@ -121,6 +124,8 @@ class Job:
                     subject=self.id, turn=self.turn, origin="web",
                     canSteer=bool(ready and self.client and not self.question),
                     canQueue=bool(ready and t.session_id),
+                    canGuide=bool(ready and self.client and t.session_id and not self.question
+                                  and not any(r.get("delivery") == "guiding" for r in self.outbox.entries)),
                     pending=self.outbox.public(), images=self.supports_images,
                     question=self.question, plan=self.plan, files=sorted(self.files), changeCount=len(self.changes))
             return result
@@ -184,7 +189,8 @@ class RunHub:
             jobs = [job.info() for job in reversed(self.jobs.values())]
         return {**snapshot, "canCompose": bool(self.spaces), "badWorkspaceConfig": self.bad_config,
                 "turnTools": True, "canReference": bool(self.spaces),
-                "layout": workspaces.layout(self.spaces), "runs": jobs}
+                "layout": workspaces.layout(self.spaces), "homeLayout": home_layout.snapshot(self.library.state_dir),
+                "runs": jobs}
 
     def capabilities(self, refresh=False):
         engine_list = self.catalog.get(refresh)
@@ -387,6 +393,39 @@ class RunHub:
             if action != "remove" and not paused_edit and not job.accepting():
                 raise Conflict("本轮已结束或正在停止，内容未发送。")
 
+        if action == "guide":
+            with job.guidance:
+                with job.lock:
+                    validate()
+                    client = job.client
+                    if (not client or not client.ready or job.question or not job.transcript.session_id
+                            or job.options["provider"] != "codex"):
+                        raise Conflict("当前任务暂时无法接收引导，请核对本轮状态。")
+                    entry = job.outbox.begin_guide(body)
+                    job.revision += 1
+                # The stdio reader needs job.lock to process a receipt.
+                outcome = "unknown"
+                try:
+                    ack = client.steer(dict(action="steer", id=body["id"], turn=body["turn"],
+                                            prompt=entry["prompt"]))
+                    if not isinstance(ack, dict) or ack.get("id") != body["id"] or ack.get("action") != "steer":
+                        raise Uncertain("未收到对应的引导回执，请先核对对话。")
+                    outcome = "accepted"
+                except Uncertain:
+                    raise
+                except Conflict:
+                    outcome = "rejected"
+                    raise Conflict("本轮未接收引导，消息仍保留在原队列。") from None
+                except Exception:
+                    raise Uncertain("引导是否送达尚未确认，请先核对完整对话。") from None
+                finally:
+                    with job.lock:
+                        job.outbox.finish_guide(entry, outcome)
+                        job.release_idle_writer()
+                        job.revision += 1
+                return dict(id=body["id"], action="guide", ref=entry["ref"], turn=body["turn"],
+                            count=len(job.outbox.entries))
+
         with job.lock:
             validate()
             client = job.client
@@ -499,7 +538,7 @@ class RunHub:
         t = job.transcript
         while True:
             code, detail = self._execute(job, workspace, cmd, data)
-            with job.lock:
+            with job.guidance, job.lock:
                 success = code == 0 and t.finished and not t.failed
                 if job.stopping:
                     status = "paused"
@@ -513,6 +552,9 @@ class RunHub:
                 if job.dispatch is not None:
                     job.pause_dispatch()
                     status = "paused"
+                if status == "done" and any(r.get("delivery") for r in job.outbox.entries):
+                    status = "paused"
+                    job.error = "引导送达状态待核对，队列已暂停。请先查看完整对话。"
                 pending = status == "done" and bool(job.outbox.entries)
                 if pending:
                     job.phase = "正在核对下一轮"
@@ -526,7 +568,7 @@ class RunHub:
                             if job.stopping or not job.outbox.entries:
                                 break
                             entry = job.outbox.entries[0]
-                            if entry.get("held"):
+                            if entry.get("held") or entry.get("delivery"):
                                 raise Conflict("队首消息暂停编辑中，未自动发送。")
                         # The queued entry can request different permissions.
                         # Recheck its exact settings before every resume.

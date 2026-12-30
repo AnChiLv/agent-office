@@ -5,6 +5,8 @@ import {Worklist} from './worklist.js'
 import {createOffice} from './office.js'
 import {formatReply} from './reading.js'
 import {createStudio} from './studio.js'
+import {applyLayout,preferences,fallbackKey} from './home-layout.js'
+import {createHomeEditor} from './home-editor.js'
 
 const $=id=>document.getElementById(id)
 const visible=(id,on)=>{$(id).hidden=!on}
@@ -31,6 +33,27 @@ try {
 const office=createOffice({work,opts:options,goToTasks,showDetail,onPin:togglePin,toast,
   onMotion(){options.motion=!options.motion;saveOptions()}})
 const studio=createStudio({api,toast,copy:clipboard,getSnapshot:()=>snapshot,refresh:()=>load(true,true)})
+const home=createHomeEditor({getData:()=>data,save:saveHome,toast})
+async function saveHome(next){
+  if(!snapshot)throw new Error('请重新打开首页。')
+  const local=!snapshot.homeLayout
+  if(local){
+    if(!work.store)throw new Error('此浏览器未开启本地存储，暂时无法保存。')
+    if(next.revision!==preferences(snapshot,work.store).revision)throw new Error('首页已更新，请重新打开设置。')
+    work.store.setItem(fallbackKey,JSON.stringify({...next,revision:crypto.randomUUID()}))
+  }else{
+    let updated
+    try{updated=await api('home-layout',next)}
+    catch(e){if(e.status===409)await load(true,true);throw e}
+    if(loading)await loading
+    if(!snapshot)throw new Error('请重新打开首页。')
+    snapshot.homeLayout=updated
+    try{work.store?.setItem('office.home.updated',updated.revision)}catch{}
+  }
+  refreshView()
+  if(currentView==='office')office.showHome()
+  return local?'旧版服务已将首页保存在此浏览器':'首页已保存到本机账户'
+}
 function saveOptions(){
   try{localStorage.setItem('office.options',JSON.stringify(options))}catch{}
 }
@@ -85,7 +108,7 @@ function authPanel(){
   key='';snapshot=null;data=null;report=null;selected=null;curReply=null
   try{sessionStorage.removeItem('office.code')}catch{}
   $('modal').close();$('drawer').close()
-  office.clear();destination=null
+  home.clear();office.clear();destination=null
   closePopovers();hideTip()
   filters=defaultFilters();expanded.clear();currentPage=1
   for(const id of ['table','usage','floorMenu','scene','footer','project','selectedFilters','taskLegend',
@@ -110,6 +133,7 @@ function notices(){
       if(s.skipped)notes.push(ROLES[k]+' 有 '+s.skipped+' 条记录无法解析。')
     }
     if(snapshot.badWorkspaceConfig)notes.push('工作区配置校验失败，已停用任务输入。')
+    if(snapshot.homeLayout?.error)notes.push('无法读取首页设置，暂时使用默认布局。')
     if(!snapshot.labelsOK)notes.push('本地标签文件读取失败。')
   }
   $('sync').classList.toggle('warn',!!notes.length)
@@ -144,6 +168,7 @@ async function fetchOffice(force,quiet){
     const next=await api('office'+(force?'?refresh=1':''))
     const changed=!snapshot || JSON.stringify(snapshot.tasks)!==JSON.stringify(next.tasks)
       ||JSON.stringify(snapshot.layout)!==JSON.stringify(next.layout)||snapshot.canCompose!==next.canCompose
+      ||JSON.stringify(snapshot.homeLayout)!==JSON.stringify(next.homeLayout)
       ||snapshot.turnTools!==next.turnTools
     snapshot=next
     if(data)data.runs=next.runs||[]
@@ -222,7 +247,7 @@ function route(){
   }
   document.title='Agent Office · '+({office:'项目办公室',tasks:'全部任务',usage:'用量统计'})[currentView]
   closePopovers()
-  $('drawer').close();$('modal').close();$('studio').close()
+  $('drawer').close();$('modal').close();$('studio').close();$('homeEditor').close()
   $('studio').classList.remove('separate')
   hideTip()
   if(snapshot)refreshView()
@@ -232,7 +257,7 @@ function route(){
 function refreshView(){
   if(!snapshot)return
   data=decorate(snapshot.tasks,filters.archive,pins)
-  data.layout=snapshot.layout
+  applyLayout(data,snapshot.layout,preferences(snapshot,work.store))
   data.canCompose=!!snapshot.canCompose
   data.turnTools=!!snapshot.turnTools
   data.runs=snapshot.runs||[]
@@ -242,6 +267,7 @@ function refreshView(){
   visible('usage',currentView==='usage')
   visible('footer',true)
   if(currentView==='office'){
+    home.display(data)
     office.update(data)
     if(destination){
       const t=data.map.get(destination)
@@ -348,6 +374,7 @@ function changeFlag(t,kind,button){
 function togglePin(task){
   const roomKey=task?.roomKey
   if(!roomKey)return
+  if(data.layout.custom&&primaryProject(data,task.project))return home.open('rooms',roomKey)
   const pinned=pins.includes(roomKey)
   pins=pinned?pins.filter(k=>k!==roomKey):[roomKey,...pins]
   try{localStorage.setItem('office.pins',JSON.stringify(pins))}catch{}
@@ -368,6 +395,8 @@ function paintPin(active){
 // the reader or the user's current text selection when another tab changes.
 window.addEventListener('storage',e=>{
   if(e.storageArea!==work.store)return
+  if(e.key==='office.home.updated'&&snapshot?.homeLayout)return load(true,true)
+  if(e.key===fallbackKey&&snapshot&&!snapshot.homeLayout)return refreshView()
   const marks=[null,'office.stars','office.reviewed','office.read'].includes(e.key)
   const pin=e.key===null||e.key==='office.pins'
   if(!marks&&!pin)return
@@ -520,6 +549,13 @@ $('search').addEventListener('input',e=>setFilters({q:e.target.value},{skipFull:
 document.addEventListener('click',e=>{
   const button=e.target.closest('button')
   const el=e.target
+  if(el.closest('#homeEditor')){
+    if(el.id==='homeEditor'&&!el.hasAttribute('aria-busy')){
+      const rect=el.getBoundingClientRect()
+      if(e.clientX<rect.left||e.clientX>rect.right||e.clientY<rect.top||e.clientY>rect.bottom)el.close()
+    }
+    return
+  }
   if(!el.closest('.popover, #more, #floorNumber'))closePopovers()
   if(el.matches('dialog')){
     const r=el.getBoundingClientRect()
@@ -532,6 +568,11 @@ document.addEventListener('click',e=>{
     return
   }
   const d=button.dataset
+  if(d.openGuide)return studio.conversation(data?.map.get(d.openGuide))
+  if(button.id==='arrangeHome'||d.homeRoom||d.homeTask){
+    closePopovers();hideTip()
+    return home.open(d.homeTask?'tasks':'rooms',d.homeTask||d.homeRoom||'')
+  }
   if(d.compose!=null||button.id==='recentWeb'||d.conversation){
     if(d.conversation)studio.conversation(data.map.get(d.conversation))
     else if(button.id==='recentWeb')studio.recent()
@@ -611,7 +652,7 @@ for(const el of [$('drawer'),$('modal')])el.addEventListener('close',()=>{
   if(el.contains($('toast')))document.body.appendChild($('toast'))
 })
 document.addEventListener('keydown',e=>{
-  if($('modal').open||$('drawer').open||$('officePocket').open||$('studio').open)return
+  if($('modal').open||$('drawer').open||$('officePocket').open||$('studio').open||$('homeEditor').open)return
   const typing=e.target.matches('input,textarea,select,[contenteditable]')
   if(office.keydown(e,typing))return
   if(e.key==='Escape'){
