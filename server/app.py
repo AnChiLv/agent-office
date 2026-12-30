@@ -175,7 +175,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.command == "GET" and path == "/api/composer" and hub.spaces:
             return self._json(200, hub.capabilities("refresh=1" in self.path))
         actions = ("/api/send", "/api/output", "/api/stop", "/api/interact", "/api/attach", "/api/changes",
-                   "/api/references")
+                   "/api/references", "/api/side")
         if self.command != "POST" or path not in ("/api/detail", "/api/open", "/api/edit", "/api/history",
                                                   "/api/home-layout", "/api/figure", *actions):
             return self._error(404, "找不到此接口")
@@ -188,7 +188,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.headers.get_content_type() != "application/json" or self.headers.get("Transfer-Encoding"):
             return self._error(415, "只接受 JSON")
         n = int(self.headers.get("Content-Length", "0"))
-        if n < 2 or n > (MAX_REQUEST if path in ("/api/send", "/api/interact") else 8192):
+        if n < 2 or n > (MAX_REQUEST if path in ("/api/send", "/api/interact") else 65536 if path == "/api/side" else 8192):
             return self._error(413, "请求长度有误")
         body = json.loads(self.rfile.read(n))
         if path == "/api/figure":
@@ -210,6 +210,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._error(400, "无效的请求")
             try:
                 hub.check(body.get("nonce"))
+                if path == "/api/side":
+                    return self._json(202 if body.get("action") == "start" else 200, hub.side.request(body))
                 if path == "/api/references":
                     return self._json(200, references.list_names(hub.spaces, body))
                 if path == "/api/send":

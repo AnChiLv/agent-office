@@ -6,7 +6,8 @@ import {createTurnPanel,requestId} from './turns.js'
 import {createAttachments} from './attachments.js'
 import {createReferences} from './references.js'
 import {createReport} from './report.js'
-import {localScope} from './report-model.js'
+import {createSide} from './side.js'
+import {sideCommand} from './side-commands.js'
 
 const $=id=>document.getElementById(id)
 const show=(id,on)=>{$(id).hidden=!on}
@@ -118,6 +119,23 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
   }
   const readOptions=()=>({model:$('runModel').value,effort:$('runEffort').value,
     speed:$('runSpeed').value,access:asking()||questionFor()?'read-only':$('runAccess').value})
+  let quickPending=false
+  const side=createSide({
+    studio:dialog,api,copy,toast,local:scope=>reports.show(scope),refresh:force=>detect(generation,force),
+    prepare:()=>{
+      voice.stop()
+      if(dialog.classList.contains('report-focus'))$('expandReport')?.click()
+    },
+    read:()=>{
+      const latest=taskByKey(job?.key)||task
+      const selected=readOptions()
+      return {enabled:!!snapshot().sideTools,subject:job?.id||task?.key,key:latest?.key,
+        project:latest?.project||project,caption:caption(latest?.project||project),
+        title:latest?.title||job?.title,provider,caps,runs:snapshot().sideRuns,
+        model:selected.model||job?.model||latest?.model,effort:selected.effort||job?.effort||latest?.effort,
+        speed:selected.speed==='inherit'?job?.speed||latest?.speed:selected.speed}
+    }
+  })
   const context=()=>({target:target(),action:action(),options:['enqueue','ask'].includes(action())?readOptions():null})
   const references=createReferences({input,api,toast,stopVoice:voice.stop,
     binding:()=>snapshot().canReference&&caps&&!form.hidden&&!sending&&workspace()&&!workspace().error&&
@@ -186,6 +204,8 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
     saveDraft()
     voice.stop()
     panel.reset()
+    side.reset()
+    quickPending=false
     reports.reset()
     show('makeReport',false)
     references.reset()
@@ -215,6 +235,7 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
     if(dialog.open)dialog.close()
     finish()
     drafts.clear()
+    side.clear()
     pictures.reset(true)
     show('newTask',false);show('recentWeb',false)
   }
@@ -257,6 +278,7 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
   function header(){
     const fresh=mode==='new',jobs=mode==='recent'
     show('makeReport',!fresh&&!jobs)
+    side.badge()
     show('questionContext',!!questionFor())
     relatedQuestions()
     $('studioTitle').textContent=jobs?'最近网页任务':fresh?'新建任务':task?.title||job?.title||'完整对话'
@@ -288,6 +310,7 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
     $('recentWeb').setAttribute('aria-label',$('recentWeb').title)
     for(const r of next.runs||[])if(r.status!=='running'&&r.id!==job?.id)moveDraft(r.id,r.key)
     if(!dialog.open)return
+    side.badge()
     relatedQuestions()
     panel.update(control,noteTarget())
     if(mode==='recent')drawRecent()
@@ -477,14 +500,28 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
       input.focus()
       return
     }
-    if(canAsk()&&!asking())chooseTiming('ask')
+    if(!snapshot().sideTools&&canAsk()&&!asking())chooseTiming('ask')
     if(input.value.trim()||pictures.current()?.length){
       toast('已保留之前的问题草稿。')
       return
     }
-    if(insertDraft('请用图文汇报这项任务的最新进展。先用一句话说清结论，再说明限制和下一步。有可比较的实测数据时，请用表格列出各版本和带单位的指标。没有数据就直说，不要估算。'))input.focus()
+    const prefix=snapshot().sideTools?'/汇报 ':''
+    if(insertDraft(prefix+'请用图文汇报这项任务的最新进展。先用一句话说清结论，再说明限制和下一步。有可比较的实测数据时，请用表格列出各版本和带单位的指标。没有数据就直说，不要估算。'))input.focus()
   }
-  const reportCommand=()=>!pictures.current()?.length&&['history','job'].includes(mode)?localScope(input.value):''
+  function quickCommand(){
+    const cmd=sideCommand(input.value)
+    if(!cmd)return null
+    if(!['history','job'].includes(mode)){
+      return cmd.kind==='btw'?{error:'请打开已有对话后再使用 /btw。'}:null
+    }
+    if(pictures.current()?.length)return {error:'旁问和汇报仅支持文字。附图保留在草稿中，请用顶部入口单独提问。'}
+    if(cmd.question.length>4000)return {error:'旁问或汇报要求不能超过 4000 字。'}
+    if(!snapshot().sideTools){
+      if(cmd.kind==='btw'||cmd.question)return {error:'当前服务还未启用旁问，请使用新版办公室。'}
+      cmd.local=true
+    }
+    return cmd
+  }
   async function saveNote({key,description,toDraft}){
     const gen=generation
     const binding=control?.turn
@@ -592,13 +629,16 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
     $('submitPrompt').disabled=blocked||!!problem||(!now&&!base.ready)||!input.value.trim()||sending||changedTurn()||(active()&&!turnInput())||!!lockReason()
     $('submitPrompt').querySelector('span').textContent=sending?'发送中…':asking()?'发送问题':now?'发送引导':
       turnInput()?'加入队列':questionFor()?'继续提问':task?'继续对话':'发送任务'
-    const scope=reportCommand()
-    if(scope&&!sending){
-      $('runHint').textContent=scope==='project'?'本地整理当前项目，不发送给模型':'本地整理当前对话，不发送给模型'
-      $('submitPrompt').disabled=blocked
-      $('submitPrompt').querySelector('span').textContent='生成汇报'
+    const cmd=quickCommand()
+    if(cmd&&!sending){
+      const isAsk=cmd.kind==='btw',pick=isAsk&&!cmd.question
+      $('runHint').textContent=cmd.error||(cmd.local?'本地整理，不发送给模型':pick?'打开旁问，不发送任务':
+        '独立调用 '+ROLES[provider]+' · 使用模型额度，主任务继续')
+      $('submitPrompt').disabled=blocked||!!cmd.error||quickPending
+      $('submitPrompt').querySelector('span').textContent=quickPending?'正在提交…':cmd.error?'暂不可用':cmd.local?'生成汇报':
+        isAsk?(pick?'打开旁问':'发送旁问'):cmd.kind==='project'?'AI 项目汇报':'AI 汇报'
     }
-    $('submitPrompt').querySelector('use').setAttribute('href','/icons.svg#'+(scope?'chart-column':'send'))
+    $('submitPrompt').querySelector('use').setAttribute('href','/icons.svg#'+(cmd?.kind==='btw'?'messages-square':cmd?'chart-column':'send'))
     reports.updateActions()
     input.readOnly=sending
     $('speak').disabled=sending
@@ -960,13 +1000,27 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
   }
   async function submit(){
     if(sending||form.hidden||!caps||$('submitPrompt').disabled)return
-    const scope=reportCommand()
-    if(scope){
+    const cmd=quickCommand()
+    if(cmd){
+      if(cmd.error||quickPending)return
       voice.stop()
-      input.value=''
-      saveDraft()
-      updateButton()
-      reports.show(scope)
+      if(cmd.local){
+        input.value='';saveDraft();updateButton()
+        side.close();reports.show(cmd.kind)
+        return
+      }
+      const gen=generation,source=input.value,key=draftKey(),draft=drafts.get(key)
+      quickPending=true;updateButton()
+      try{
+        const ok=await side.command(cmd)
+        if(ok&&drafts.get(key)===draft){
+          drafts.delete(key)
+          if(current(gen)&&key===draftKey()&&input.value===source){input.value='';draftContext=null}
+        }
+      }catch(e){if(current(gen))trouble(e)}
+      finally{
+        if(current(gen)){quickPending=false;updateButton()}
+      }
       return
     }
     if(lockReason()||changedTurn())return

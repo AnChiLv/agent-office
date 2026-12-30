@@ -14,6 +14,7 @@
   <link rel="stylesheet" href="/studio.css">
   <link rel="stylesheet" href="/report.css">
   <link rel="stylesheet" href="/report-chart.css">
+  <link rel="stylesheet" href="/side.css">
   <link rel="stylesheet" href="/voice.css">
   <script type="module" src="/app.js"></script>
 </head>
@@ -153,7 +154,7 @@
           <div id="studioContext"></div>
         </div>
         <div class="studio-tools">
-          <button type="button" id="makeReport" aria-label="生成汇报" title="根据已加载的对话生成图文汇报，不发送给模型" hidden><svg class="ico" aria-hidden="true"><use href="/icons.svg#chart-column"></use></svg><span><span>生成</span>汇报</span></button>
+          <button type="button" id="makeReport" aria-label="本地汇报" title="根据已加载的对话生成本地汇报，不使用模型额度" hidden><svg class="ico" aria-hidden="true"><use href="/icons.svg#chart-column"></use></svg><span>本地汇报</span></button>
           <a id="studioTab" class="iconBtn" title="在新标签页打开对话" aria-label="在新标签页打开对话" target="_blank" rel="noopener noreferrer" hidden><svg class="ico"><use href="/icons.svg#arrow-up-right"></use></svg></a>
           <button id="studioNote" type="button" class="iconBtn" title="任务备注" aria-label="任务备注" hidden><svg class="ico"><use href="/icons.svg#file-text"></use></svg></button>
           <button id="studioRecords" type="button" class="iconBtn" title="最近网页任务" aria-label="最近网页任务"><svg class="ico"><use href="/icons.svg#history"></use></svg></button>

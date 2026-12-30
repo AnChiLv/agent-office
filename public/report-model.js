@@ -1,8 +1,8 @@
 import {STATES,isAgent,byPriority,fullTime} from './model.js'
 import {analyzeReport} from './report-data.js'
 
-// Only a small set of standalone commands stays local. A qualification,
-// attachment, quoted message or additional instruction belongs to the model.
+// Recognize standalone briefing requests. The composer chooses the model
+// or local renderer, and keeps ordinary instructions on the main turn.
 const object='(?:(?:当前|这个|整个|本|该)?(?:任务|对话|项目)(?:的)?)?'
 const address='(?:请)?(?:给我|帮我|为我|向我)?'
 const name='(?:图文|可视化|进度|进展|工作|任务)?(?:汇报|报告|简报)'

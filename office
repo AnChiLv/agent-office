@@ -43,13 +43,14 @@ from urllib.request import build_opener, ProxyHandler, Request
 request = Request(sys.argv[1], headers={"X-Agent-Office": "1"})
 try:
     with build_opener(ProxyHandler({})).open(request, timeout=8) as response:
-        runs = json.load(response).get("runs", [])
+        snapshot = json.load(response)
+        runs = snapshot.get("runs", []) + snapshot.get("sideRuns", [])
 except (OSError, ValueError):
     raise SystemExit("无法核实网页任务，暂未重启。可用 ./office status 检查服务。")
 active = sum(r.get("status") == "running" for r in runs)
 pending = sum(r.get("pendingCount", 0) for r in runs)
 if active or pending:
-    raise SystemExit(f"仍有 {active} 项网页任务进行中，{pending} 条消息待发送。请先在网页核对，暂未重启。")
+    raise SystemExit(f"仍有 {active} 项网页任务或旁问进行中，{pending} 条消息待发送。请先在网页核对，暂未重启。")
 PY
 }
 stop_office() {
@@ -79,6 +80,7 @@ start_office() {
       fi
     done
     systemd-run --user --quiet --collect --unit="$unit" "${network[@]}" \
+      --setenv=CUDA_VISIBLE_DEVICES= --setenv=NVIDIA_VISIBLE_DEVICES=void \
       --working-directory="$root" --description="Local Codex and Gemini Office" \
       --property=UMask=0077 --property=NoNewPrivileges=yes \
       --property=Restart=on-failure --property=RestartSec=4 \

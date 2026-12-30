@@ -149,6 +149,8 @@ try{
   await context.route('**/*',route=>{
     const req=route.request(),path=new URL(req.url()).pathname
     if(!req.url().startsWith(url)){errors.push('external URL');return route.abort()}
+    if(path==='/api/side'&&req.postDataJSON().action==='list')
+      return route.fulfill({json:{subject:req.postDataJSON().subject,entries:[]}})
     if(path==='/api/send'){
       const body=req.postDataJSON()
       sends.push(body)
@@ -178,7 +180,7 @@ try{
   assert.match(await page.textContent('#reportSummary'),/响应时间/)
   assert.match(await page.innerText(card+' .report-notes'),/手机端尚未验证/)
   await closeReport()
-  await local('汇报一下')
+  await local('/本地汇报')
   await wait(chart)
   const metric=chart+' select[data-chart-metric]'
   assert.equal(await page.locator(metric+' option').count(),2)
@@ -230,14 +232,14 @@ try{
   await page.selectOption('#reportScope','task')
   await wait(chart)
   await closeReport()
-  await local('项目汇报')
+  await local('/本地项目汇报')
   assert.equal(await page.inputValue('#reportScope'),'project')
   await closeReport()
   await click('#olderText .response [data-make-summary]')
   await wait(chart)
   assert.match(await page.textContent('#reportStamp'),/所选回复/)
   await closeReport()
-  await local('生成可视化汇报',true)
+  await local('本地汇报',true)
   await fill('')
   await click('#reportPrompt')
   assert.match(await value(),/图文汇报.*结论.*限制.*表格/)
@@ -266,7 +268,7 @@ try{
   await click('#drawer [data-action=close]')
   const plainKey=await open('校对亮星名称')
   assert.equal(await page.isVisible(card),false)
-  await local('/汇报')
+  await local('/本地汇报')
   assert.match(await page.textContent('#reportSummary'),/亮星图例/)
   await wait(card+' .report-timeline')
   assert.equal(await page.isVisible(chart),false)

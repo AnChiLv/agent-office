@@ -88,7 +88,7 @@ async function api(path,body){
   if(key)headers.Authorization='Bearer '+key
   if(body)headers['Content-Type']='application/json'
   const ctrl=new AbortController()
-  const timeout=setTimeout(()=>ctrl.abort(),path.startsWith('composer')||['send','interact'].includes(path)?25000:15000)
+  const timeout=setTimeout(()=>ctrl.abort(),path.startsWith('composer')||['send','interact','side'].includes(path)?25000:15000)
   try{
     const res=await fetch('/api/'+path,{method:body?'POST':'GET',cache:'no-store',headers,
       body:body?JSON.stringify(body):undefined,signal:ctrl.signal})

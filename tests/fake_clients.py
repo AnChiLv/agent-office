@@ -198,6 +198,35 @@ def main():
         print("gemini-mini           Gemini Mini")
         print("unsupported           Ignored")
         return 0
+    if Path.cwd().name.startswith("office-side-"):
+        raw = sys.stdin.read()
+        prompt = raw if codex else json.loads(raw)["message"]["content"]
+        assert prompt and prompt not in args
+        assert os.environ["CUDA_VISIBLE_DEVICES"] == ""
+        assert os.environ["NVIDIA_VISIBLE_DEVICES"] == "void"
+        if codex:
+            assert "--ephemeral" in args and "--ignore-user-config" in args
+            assert args[args.index("--sandbox")+1] == "read-only" and "resume" not in args
+        else:
+            assert "--conversation" not in args and args[args.index("--mode")+1] == "plan"
+        write(home / "side-observed.jsonl", prompt=prompt, args=args, cwd=str(Path.cwd()))
+        if "WAIT-SIDE" in prompt:
+            time.sleep(50)
+        if "FAIL-SIDE" in prompt:
+            print("PRIVATE diagnostic", file=sys.stderr)
+            return 1
+        answer = ("桌面端响应时间缩短了。手机端尚未验证。\n\n"
+                  "| 版本 | 耗时（ms） |\n| --- | ---: |\n| 初版 | 186 |\n| 当前版 | 58 |")
+        if codex:
+            emit(type="thread.started", thread_id=str(uuid.uuid4()))
+            emit(type="item.completed", item=dict(type="reasoning", text="PRIVATE"))
+            emit(type="item.completed", item=dict(type="command_execution", aggregated_output="PRIVATE"))
+            emit(type="item.completed", item=dict(type="agent_message", phase="final_answer", text=answer))
+            emit(type="turn.completed", usage=dict(input_tokens=86, output_tokens=39))
+        else:
+            emit(event="step_update", step_update=dict(step_type="tool_call", text_delta="PRIVATE"))
+            emit(event="result", result=dict(status="SUCCESS", response=answer, usage=dict(total_tokens=43)))
+        return 0
     assert Path.cwd().is_relative_to(home)
     assert "TEST_PRIVATE_VARIABLE" not in os.environ
     if codex and args[:2] == ["app-server", "--stdio"]:

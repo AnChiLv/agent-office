@@ -262,7 +262,7 @@ try{
   await checkWaiting()
   assert.equal(await value('#runPrompt'),'')
   // A local request while waiting must not become a second continuation.
-  await fill('汇报一下')
+  await fill('本地汇报')
   await until('#submitPrompt','生成汇报')
   await page.press('#runPrompt','Control+Enter')
   await until('#reportSummary','缩放卡顿已修复')

@@ -56,8 +56,12 @@ export function formatReply(source,figures){
       const row=(cells,el)=>'<tr>'+cells.map(c=>'<'+el+'>'+inline(c)+'</'+el+'>').join('')+'</tr>'
       let table='<div class="reply-table"><table><thead>'+row(headers,'th')+'</thead><tbody>'
       i++
-      while(i+1<lines.length&&lines[i+1].includes('|')&&cells(lines[i+1]).length===headers.length){
-        table+=row(cells(lines[++i]),'td')
+      while(i+1<lines.length&&lines[i+1].includes('|')){
+        const data=cells(lines[i+1])
+        while(data.length>headers.length&&data.at(-1)==='')data.pop()
+        if(data.length!==headers.length)break
+        table+=row(data,'td')
+        i++
       }
       output.push(table+'</tbody></table></div>')
     }else if(/^#{1,6}\s+/.test(trimmed)){

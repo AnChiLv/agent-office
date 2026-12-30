@@ -19,6 +19,7 @@ from .controls import (RUN_ID, Conflict, Uncertain, Outbox, Receipts, check_acti
 from .events import Transcript, lines, error_detail
 from .figures import Figures
 from .library import plain
+from .side import SideRoom
 
 LOG = logging.getLogger("agent-office")
 CHOICES = ("provider", "project", "model", "effort", "speed", "access")
@@ -204,12 +205,14 @@ class RunHub:
             self.spaces = {}
             LOG.warning("Invalid workspace configuration; task input is disabled.")
         self.figures = Figures(library, self.spaces)
+        self.side = SideRoom(self)
 
     def snapshot(self, snapshot):
         with self.lock:
             jobs = [job.info() for job in reversed(self.jobs.values())]
         return {**snapshot, "canCompose": bool(self.spaces), "badWorkspaceConfig": self.bad_config,
                 "turnTools": True, "canReference": bool(self.spaces),
+                "sideTools": bool(self.spaces), "sideRuns": self.side.activity(),
                 "layout": workspaces.layout(self.spaces), "homeLayout": home_layout.snapshot(self.library.state_dir),
                 "runs": jobs}
 
@@ -356,6 +359,7 @@ class RunHub:
         with self.lock:
             self.closed = True
             jobs = list(self.jobs.values())
+        self.side.close()
         for job in jobs:
             job.stop()
         end = time.monotonic() + STOP_SIGNALS[-1][0] + 2

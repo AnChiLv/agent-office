@@ -1,11 +1,20 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {analyzeReport} from '../public/report-data.js'
+import {formatReply} from '../public/reading.js'
 
 const charts=text=>analyzeReport(text).charts
 const points=chart=>chart.points.map(p=>[p.label,p.value,p.display])
 const table=(headers,...rows)=>[headers,headers.replace(/[^|]+/g,'---'),...rows].join('\n')
 const pair=(title,a,b)=>table('项目|'+title,'甲|'+a,'乙|'+b)
+
+test('a surplus empty cell does not drop a measured version from charts or source',()=>{
+  const report=['| 版本 | 响应时间（ms） | 内存占用（MB） |','| --- | ---: | ---: |',
+    '| 初版 | 186 | 248 |','| 第一轮 | 124 | 216 |','| 第二轮 | 83 | 195 |','| 当前版 | 58 | 172 | |'].join('\n')
+  assert.deepEqual(charts(report).map(c=>c.points.map(p=>p.value)),[[186,124,83,58],[248,216,195,172]])
+  assert.match(formatReply(report),/<td>当前版<\/td><td>58<\/td><td>172<\/td>/)
+  assert.ok(formatReply(report.replace('172 | |','172 | 备注 |')).includes('备注'))
+})
 
 test('prioritizes explicit findings over the goal, retaining limitations and next steps',()=>{
   const report=analyzeReport([

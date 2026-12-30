@@ -147,6 +147,9 @@ function tables(lines,charts){
     let valid=headers.length<=16
     while(lines[i+1]?.includes('|')){
       const row=cells(lines[++i])
+      // A model may emit a duplicate trailing delimiter on the last row.
+      // Only tolerate empty surplus columns. Never infer a missing value.
+      while(row.length>headers.length&&row.at(-1)==='')row.pop()
       if(row.length!==headers.length||rows.length>=MAX_POINTS)valid=false
       if(valid)rows.push(row)
     }
