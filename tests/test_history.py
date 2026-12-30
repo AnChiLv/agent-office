@@ -10,7 +10,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from server import app
-from server.history import clean_text, history
+from server.history import briefing_history, clean_text, history
 from server.library import Library
 
 
@@ -85,6 +85,58 @@ class HistoryTests(TestCase):
         for limit in (0, -2, True, 101, "4", None):
             with self.assertRaises(ValueError):
                 history(self.home, self.codex, limit=limit)
+
+    def test_brief_includes_first_and_latest_requests_before_long_progress(self):
+        self.path.write_bytes(jsonl({"type": "session_meta", "payload": {
+            "id": self.sid, "subagent_history_start_ordinal": 1}}))
+        rows = [(self.sid, "userMessage", dict(text="PRIVATE-parent")),
+                ("other", "userMessage", dict(text="PRIVATE-unrelated")),
+                (self.sid, "userMessage", dict(text="PRIVATE-hidden", hidden=True)),
+                (self.sid, "userMessage", dict(text="目标是保留细节")),
+                (self.sid, "agentMessage", dict(text="PRIVATE-previous-turn"))]
+        rows += [(self.sid, "userMessage", dict(text=f"要求{i}")) for i in range(10)]
+        rows += [(self.sid, "userMessage", dict(text="PRIVATE-role", role="assistant")),
+                 (self.sid, "userMessage", dict(text="<environment_context>PRIVATE</environment_context>"))]
+        rows += [(self.sid, "agentMessage", dict(text=f"进展{i}", phase="commentary")) for i in range(170)]
+        self.database(*rows)
+        page = history(self.home, self.codex, limit=80)
+        self.assertEqual(len(page["messages"]), 80)
+        self.assertTrue(all(row["kind"] == "progress" for row in page["messages"]))
+        brief = briefing_history(self.home, self.codex)
+        self.assertTrue(brief["partial"])
+        self.assertNotIn("PRIVATE", str(brief))
+        self.assertEqual([r["text"] for r in brief["messages"][:-80]],
+                         ["目标是保留细节", "要求5", "要求6", "要求7", "要求8", "要求9"])
+        self.assertEqual(brief["messages"][-80:], page["messages"])
+        self.assertEqual(page, history(self.home, self.codex, limit=80))
+
+    def test_long_raw_histories_keep_goals_without_retaining_older_replies(self):
+        self.log.write_bytes(jsonl(user("最初要求"), model("PRIVATE-earlier"),
+                                   user("只读模式"), user("PRIVATE-draft", hidden=True),
+                                   *(model(f"第{i}条", phase="commentary") for i in range(120))))
+        rows = [self.meta, snapshot("UserMessage", "最初要求"), snapshot("AgentMessage", "PRIVATE-earlier"),
+                snapshot("UserMessage", "只读模式"), snapshot("UserMessage", "PRIVATE-draft", hidden=True)]
+        rows += [snapshot("AgentMessage", f"第{i}条", phase="commentary") for i in range(120)]
+        self.path.write_bytes(jsonl(*rows))
+        for task in (self.codex, self.agy):
+            with self.subTest(source=task["source"]):
+                result = briefing_history(self.home, task)
+                self.assertNotIn("PRIVATE", str(result))
+                self.assertEqual([r["text"] for r in result["messages"][:3]], ["最初要求", "只读模式", "第40条"])
+                self.assertEqual(result["messages"][-1]["text"], "第119条")
+                self.assertEqual(len(result["messages"]), 82)
+                self.assertEqual(len(history(self.home, task, limit=80)["messages"]), 80)
+
+    def test_projected_newest_prompt_at_page_boundary_is_included_once(self):
+        rows = [(self.sid, "userMessage", dict(text="最初要求")),
+                (self.sid, "userMessage", dict(text="password=PRIVATE-secret"))]
+        rows += [(self.sid, "agentMessage", dict(text=str(i))) for i in range(80)]
+        self.database(*rows)
+        result = briefing_history(self.home, self.codex)
+        self.assertNotIn("PRIVATE", str(result))
+        self.assertEqual(len(result["messages"]), 82)
+        self.assertEqual(result["messages"][0]["text"], "最初要求")
+        self.assertEqual(result["messages"][1]["kind"], "prompt")
 
     def test_api_resolves_only_owned_registered_tasks(self):
         self.log.write_bytes(jsonl(user("输入"), model("公开结果", thinking="PRIVATE")))

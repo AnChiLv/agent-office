@@ -19,7 +19,7 @@ import time
 from . import engines
 from .controls import Conflict, RUN_ID, stamp
 from .events import Transcript, lines
-from .history import history
+from .history import briefing_history
 from .public_text import clean_text
 
 TASK = re.compile(r"(codex|gemini)-[a-f0-9]{24}\Z")
@@ -128,7 +128,7 @@ class SideRoom:
     def _context(self, body, source, snap, prior):
         from .side_context import build_prompt
         task, current = source
-        page = history(self.hub.library.home, task, limit=80) if task else {}
+        page = briefing_history(self.hub.library.home, task) if task else {}
         messages = list(page.get("messages", []))
         partial = bool(page.get("partial") or page.get("cursor"))
         if task:

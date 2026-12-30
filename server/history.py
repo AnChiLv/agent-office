@@ -125,7 +125,10 @@ class _Page:
         append(dict(role="user" if user else "assistant", kind=kind, text=text, at=gemini._time(timestamp)))
         self.chars += len(text)
         while len(self.rows) > 1 and (len(self.rows) > self.limit or self.chars > _PAGE_CHARS):
-            self.chars -= len(self.rows.popleft()["text"])
+            self.drop_oldest()
+
+    def drop_oldest(self):
+        self.chars -= len(self.rows.popleft()["text"])
 
     def result(self):
         if (self.end is not None and not self.full) or (self.anchor and not self.rows):
@@ -134,6 +137,63 @@ class _Page:
         rows = [dict(row, text=_redact(row["text"])) for row in self.rows]
         return {"messages": rows, "cursor": self.more or (str(start) if start else None),
                 "partial": self.partial}
+
+
+class _BriefPage(_Page):
+    """Keep the objective and latest instructions even after many progress events."""
+    def __init__(self):
+        super().__init__(None, 80)
+        self.first = None
+        self.recent = deque(maxlen=5)
+
+    def remember(self, row):
+        if row["role"] != "user":
+            return
+        text = _redact(row["text"])
+        if len(text) > 6000:
+            text = text[:4000] + "…［略］…" + text[-1995:]
+        kept = dict(row, text=text)
+        if self.first is None:
+            self.first = kept
+        else:
+            self.recent.append(kept)
+
+    def drop_oldest(self):
+        self.remember(self.rows[0])
+        super().drop_oldest()
+
+    def result(self):
+        page = super().result()
+        if self.first:
+            page["messages"] = [self.first, *self.recent, *page["messages"]]
+            page["partial"] = True
+        return page
+
+    def earlier_prompts(self, db, sid, cutoff, stamp, boundary):
+        # The main viewer reads a complete SQLite index backwards. Look up
+        # only older user items in that same read snapshot and fork boundary.
+        prompts = {}
+        for direction, limit in (("ASC", 1), ("DESC", self.recent.maxlen)):
+            query = (
+                f"SELECT rollout_ordinal, rowid, {stamp}, "
+                "CASE WHEN length(CAST(item_json AS BLOB))<=? THEN item_json END "
+                "FROM thread_items WHERE thread_id=? AND item_type='userMessage' "
+                "AND rollout_ordinal >= ? AND (rollout_ordinal,rowid) <= (?,?) "
+                f"ORDER BY rollout_ordinal {direction}, rowid {direction} LIMIT 48")
+            seen = 0
+            for ordinal, rid, at, raw in db.execute(query, (_MAX_LINE, sid, cutoff, *boundary)):
+                item = codex._object(raw)
+                if type(ordinal) is not int or type(rid) is not int or item.get("type") not in (None, "userMessage"):
+                    continue
+                one = _Page(None, 1)
+                _codex_item(one, item, "user", at, "projection")
+                if one.rows:
+                    prompts[ordinal, rid] = one.rows[0]
+                    seen += 1
+                    if seen == limit:
+                        break
+        for pos in sorted(prompts):
+            self.remember(prompts[pos])
 
 
 def _codex_item(page, item, who, at, mirror, position=None):
@@ -219,6 +279,8 @@ def _projection(home, root, sid, cutoff, page, log_size):
                 _codex_item(page, item, who, at, "projection", (ordinal, rid) if reverse else None)
                 if page.full:
                     break
+            if reverse and page.more and isinstance(page, _BriefPage):
+                page.earlier_prompts(db, sid, cutoff, stamp, (ordinal, rid))
             return offset
     return None
 
@@ -402,7 +464,15 @@ def history(home: Path, task: dict, cursor=None, limit=30) -> dict:
             anchor = tuple(map(int, match.groups()))
         else:
             raise ValueError("历史记录页码无效，请重新打开会话")
-    page = _Page(end, limit, anchor)
+    return _read(home, task, _Page(end, limit, anchor))
+
+
+def briefing_history(home: Path, task: dict) -> dict:
+    """Side requests only. Never used for the viewer's page or export API."""
+    return _read(home, task, _BriefPage())
+
+
+def _read(home, task, page):
     sid = task.get("id")
     if not isinstance(sid, str) or not _SESSION.fullmatch(sid):
         return page.result()

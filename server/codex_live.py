@@ -19,7 +19,7 @@ from .events import error_detail, LIVE_CHARS, lines
 from .library import plain, safe_number
 from .public_text import clean_text, visible
 
-CLIENT = {"clientInfo": {"name": "agent_office", "title": "Agent Office", "version": "2.5.0"},
+CLIENT = {"clientInfo": {"name": "agent_office", "title": "Agent Office", "version": "2.5.1"},
           "capabilities": {"experimentalApi": True}}
 
 STAGES = {

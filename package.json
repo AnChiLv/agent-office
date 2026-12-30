@@ -2,7 +2,7 @@
   "name": "agent-office",
   "private": true,
   "type": "module",
-  "version": "2.5.0",
+  "version": "2.5.1",
   "scripts": {
     "start": "python3 -m server.app",
     "test": "python3 -m unittest discover -s tests && node --test tests/*.test.js",
