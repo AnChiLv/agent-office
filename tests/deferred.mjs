@@ -261,6 +261,16 @@ try{
   const deferred=await send({mode:'defer',turn:externalTurn,prompt:follow,access:'workspace-write'})
   await checkWaiting()
   assert.equal(await value('#runPrompt'),'')
+  // A local request while waiting must not become a second continuation.
+  await fill('汇报一下')
+  await until('#submitPrompt','生成汇报')
+  await page.press('#runPrompt','Control+Enter')
+  await until('#reportSummary','缩放卡顿已修复')
+  await until('#chatReport','1 条补充待发送')
+  assert.equal(await value('#runPrompt'),'')
+  assert.equal(deferred.pendingCount,1)
+  await click('#closeReport')
+  await checkWaiting()
   await inspect('waiting')
 
   // A question opened while waiting uses the web turn and preserves both the

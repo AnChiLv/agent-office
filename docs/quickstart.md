@@ -45,6 +45,7 @@ Sign in to Codex CLI or Antigravity CLI directly on the server. Sending uses you
 | 用量统计 | View cumulative token usage by client and project |
 | 新任务 | Choose a workspace, client, model, speed, effort and access mode |
 | 完整对话与继续任务 | Read or export the public conversation and resume eligible main threads |
+| 生成汇报 | In an existing chat, type `/report` or click this button to summarize the current turn locally. Pick a metric, compare values, open the original text or switch to 整个项目 for project status |
 | 最近网页任务 | Reopen a web run after closing the window or reloading the browser |
 | 引导当前轮 | Add context to the current Codex turn. Compatible web runs accept pasted images. A loaded IDE turn keeps its existing permissions |
 | 现在引导 | Send one queued text message to the active Codex turn after checking its current access settings. A matching receipt removes that entry from the queue |
@@ -57,6 +58,8 @@ Sign in to Codex CLI or Antigravity CLI directly on the server. Sending uses you
 | 停止本轮 | Interrupt the selected web run after confirmation |
 
 Project editing must be enabled at registration and explicitly selected each turn. Voice dictation is for Mandarin and only fills the current draft. Browser support varies. The app requests separate consent before using a potentially networked speech service.
+
+The local report uses visible replies, approved project images and comparable values in Markdown tables or explicit before/after statements. A detailed request goes to the selected model unchanged and can incur charges. For example, ask for a report with a Markdown table of measured values and units. Use 生成汇报 if the card does not open automatically. The [sample report](report.png) uses fictional data.
 
 Queued messages live in service memory until sent, removed or evicted with the recent job. A restart clears the queue. Drafts and unsent pictures live only in the open browser page. See [live input](tasks.md) for client support and limits.
 

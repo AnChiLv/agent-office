@@ -1,0 +1,122 @@
+/* In-conversation reports use the same scrolling surface as a normal reply. */
+#makeReport,.report-top,.report-top h3,.report-actions,.report-actions button,
+#reportSource summary,.report-notes p,.rp-bar,.rp-filters,.rp-filters button,.rp-tasks button{display:flex;align-items:center}
+#makeReport{gap:5px;font-size:13px;font-weight:620;border-radius:9px;min-height:34px;color:#1a654b;
+  background:#e7f5ed;border:1px solid #d0e9d9;margin-right:5px;padding:5px 10px;white-space:nowrap}
+#makeReport:hover{background:#d9efe2;border-color:#91c7a7}
+#makeReport .ico{width:16px}
+#chatReport{width:100%;container:brief / inline-size;min-width:0;margin:4px auto 8px;overflow-wrap:anywhere}
+.report-card{border:1px solid #c9ded1;border-radius:17px;overflow:hidden;color:#20392f;
+  background:linear-gradient(112deg,#f1faf5 0,#f9fcf9 28%,#fff 65%) 0 0/100% 114px no-repeat,#fff;
+  box-shadow:0 2px 4px #153c2903,0 6px 24px #203a2f06;--pad:clamp(14px,3cqi,25px)}
+.report-top{gap:4px;padding:14px calc(var(--pad) - 5px) 0 var(--pad)}
+.report-top h3{font-size:14px;color:#165f46;gap:7px;margin:0 8px 0 0;white-space:nowrap;letter-spacing:.2px}
+.report-top h3 .ico{stroke-width:2.3;width:19px;height:19px;color:#187651}
+.report-top small{font-size:12px;color:#586c62;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.report-top .iconBtn{width:31px;height:32px;min-width:30px;color:#4a6457}
+.report-top .iconBtn .ico{width:16px;height:16px}
+#reportScope{margin-left:auto;margin-right:4px;font-size:12.5px;height:31px;border-radius:8px;padding:0 5px 0 9px;
+  background:#fff;color:#344a40;cursor:pointer;border-color:#d4e2d8;flex:none}
+.report-main{padding:12px var(--pad) 16px}
+#reportSummary{font-size:clamp(17px,2.9cqi,21px);font-weight:690;line-height:1.5;letter-spacing:-.3px;
+  margin-bottom:17px;color:#172f26;text-wrap:pretty}
+.report-notes{margin-top:13px;display:grid;gap:6px}
+.report-notes p{align-items:flex-start;font-size:13.5px;line-height:1.6;color:#4d5e55;gap:7px}
+.report-notes .ico{width:15px;height:15px;color:#5e776a;margin-top:3px}
+.report-bottom{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 12px;border-top:1px solid #e6ede8;
+  padding:9px var(--pad);background:#fcfdfb}
+.report-actions{margin-left:auto;gap:17px;color:#4e655b;font-size:13px;flex-wrap:wrap;justify-content:flex-end}
+.report-actions span{font-size:12px;color:#5e6e65}
+.report-actions button,#reportSource summary{gap:5px;min-height:31px;color:#3c5a4d;font-weight:550}
+.report-actions button:hover,#reportSource summary:hover{color:var(--green);text-decoration:underline}
+.report-actions .ico,#reportSource .ico{width:15px;height:15px}
+#reportPrompt{color:#176646}
+#reportSource{font-size:13px;min-width:0;max-width:100%}
+#reportSource summary{cursor:pointer;width:max-content;list-style:none}
+#reportSource summary::-webkit-details-marker{display:none}
+#reportSource[open]{width:100%}
+#reportSource[open] summary .ico:last-child{transform:rotate(180deg)}
+#reportSource .reading{max-width:100%;line-height:1.8;font-size:14px;color:var(--text);padding:6px 0 8px}
+#reportSource .literal{white-space:pre-wrap}
+#reportSource .reading pre{max-width:100%;overflow:auto}
+.report-timeline{background:#f6f9f6;padding:12px 17px;border:1px solid #e7eee8;border-radius:12px}
+.report-timeline h4{font-size:13px;margin:0 0 11px;color:#355646}
+.report-timeline ol{margin:0;padding:0;list-style:none}
+.report-timeline li{position:relative;display:grid;gap:9px;grid-template-columns:auto 1fr auto;padding:0 0 12px 21px;
+  font-size:13.5px;color:#3c4e45;line-height:1.65}
+.report-timeline li:last-child{padding-bottom:0}
+.report-timeline li:before{content:'';position:absolute;width:2px;left:5px;top:11px;bottom:-11px;background:#cce0d3}
+.report-timeline li:last-child:before{display:none}
+.report-timeline li:after{content:'';position:absolute;left:2px;top:7px;width:8px;height:8px;border-radius:50%;
+  box-shadow:0 0 0 3px #f6f9f6;background:#45886d}
+.report-timeline li[data-step=pending]:after{background:#98a8a0}
+.report-timeline li[data-step=inProgress]:after,.report-timeline li[data-step=""]:last-child:after{background:var(--green);
+  box-shadow:0 0 0 3px #cee8db}
+.report-timeline li>span{display:block;font-weight:630;color:#2d614d;font-size:13px;min-width:4em}
+.report-timeline li time{font:12px/1.9 var(--mono);color:#5d6a62}
+.report-project{--swatch:#99a5a0;--ink:#425049}
+.report-project [data-state=running]{--swatch:#2a9973;--ink:#176148}
+.report-project [data-state=waiting]{--swatch:#e0a648;--ink:#935012}
+.report-project [data-state=done]{--swatch:#85accc;--ink:#3e6082}
+.report-project [data-state=paused]{--swatch:#ac97d0;--ink:#684d95}
+.report-project [data-state=error]{--swatch:#d27460;--ink:#a74330}
+.rp-bar{border-radius:6px;overflow:hidden;gap:3px}
+.rp-bar span{height:13px;min-width:3px;background:var(--swatch)}
+.rp-filters{gap:6px;flex-wrap:wrap;margin:13px 0}
+.rp-filters button{font-size:12.5px;gap:6px;border-radius:8px;padding:6px 9px;color:var(--ink);border:1px solid #e1e8e3}
+.rp-filters button[aria-pressed=true],.rp-filters button:hover{background:#f0f7f2;border-color:#9fbdaa}
+.rp-filters button:not(:first-child):before{content:'';width:8px;height:8px;border-radius:3px;background:var(--swatch)}
+.rp-tasks button{width:100%;align-items:baseline;gap:11px;font-size:13px;text-align:left;padding:10px 6px;border-top:1px solid var(--rule)}
+.rp-tasks button:hover{background:#f2f7f3}
+.rp-tasks strong{font-weight:570;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;flex:1}
+.rp-tasks span{min-width:3em;font-size:12.5px;color:var(--ink)}
+.rp-tasks small,.rp-tasks .ico{color:#58675d;font-size:12px;flex:none}
+.rp-tasks .ico{height:15px;width:15px;align-self:center}
+.rp-tasks .rp-more{justify-content:center;color:var(--green-dark)}
+.report-project p{font-size:12px;color:#5c6e64;margin-top:5px}
+#studio.report-focus:is([data-mode=history],[data-mode=job]){width:min(1140px,98vw)}
+#studio.report-focus .studio-shell>:not(.studio-head,#studioLog),
+#studio.report-focus #studioLog>:not(#chatReport){display:none!important}
+#studio.report-focus #studioLog{min-height:0}
+#studio.report-focus #chatReport{max-width:940px;margin:0 auto}
+#studio.report-focus #reportSummary{font-size:clamp(18px,3cqi,25px)}
+@container brief (max-width:560px){
+  .report-top small,.report-actions span{display:none}
+  .report-top{gap:1px}
+  .report-top h3{margin-right:3px;font-size:13px;gap:5px}
+  .report-actions{gap:12px}
+  .report-bottom{gap:3px 10px}
+  .report-main{padding-block:10px 13px}
+  #reportSummary{margin-bottom:14px}
+  .report-timeline{padding:10px 12px}
+  .report-timeline li{gap:4px 8px}
+  .report-timeline li div{grid-area:2/1/3/-1}
+  .report-timeline li time{grid-column:3}
+}
+@container brief (max-width:375px){
+  .report-top{padding-block-start:10px}
+  .report-top h3 .ico,.rp-tasks small{display:none}
+  .report-top .iconBtn{width:29px;min-width:28px}
+  .report-actions{gap:6px;font-size:12px}
+  .report-actions .ico{display:none}
+  #reportScope{padding-inline:4px;font-size:12px;margin-right:1px}
+  #reportSource{font-size:12px}
+  #reportSource summary .ico:first-child{display:none}
+}
+@media(max-width:690px){
+  #makeReport{gap:3px;padding-inline:6px;font-size:12.5px;margin-right:2px}
+  #makeReport>span span{display:none}
+}
+@media(max-width:520px){
+  #makeReport .ico{display:none}
+  #studio:has(#makeReport:not([hidden])) #studioFace{display:none}
+  #studio:has(#makeReport:not([hidden])) .studio-heading h2{font-size:16px}
+}
+@media(max-width:370px){
+  #studio:has(#makeReport:not([hidden])) .studio-head{padding-inline:9px;gap:5px}
+  #studio:has(#makeReport:not([hidden])) .studio-tools .iconBtn{width:26px;min-width:26px}
+}
+@media(max-width:560px){
+  #studio.report-focus:is([data-mode=history],[data-mode=job]){width:100%}
+  #studio.report-focus #studioLog{padding:8px}
+}

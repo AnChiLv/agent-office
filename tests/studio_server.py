@@ -82,11 +82,38 @@ def fixture(home):
             fake_clients.write(path, timestamp=now-60, type="event_msg", payload=dict(type="agent_message", message=reply))
             fake_clients.write(path, timestamp=now-60, type="event_msg", payload=dict(type="task_complete"))
 
+    report_titles = {}
+    if "--reports" in sys.argv:
+        results = ("缩放响应时间从 186 ms 降至 58 ms，缩短约 69%。内存占用减少了 76 MB。"
+                   "本次只测了桌面端，手机端尚未验证。\n\n"
+                   "| 版本 | 响应时间（ms） | 内存占用（MB） |\n"
+                   "| --- | ---: | ---: |\n"
+                   "| 初版 | 186 | 248 |\n"
+                   "| 第一轮 | 124 | 216 |\n"
+                   "| 第二轮 | 83 | 195 |\n"
+                   "| 当前版 | 58 | 172 |")
+        for title, prompt, reply, tokens in (
+            ("星图缩放性能测试", "用四轮测试结果汇报一下缩放优化效果。", results, 4260),
+            ("校对亮星名称", "请统一图例中的亮星名称。", "亮星图例已统一使用中文名，英文名保留在详情里。南天星区还需复核。", 850),
+        ):
+            sid = str(uuid.uuid4())
+            report_titles[sid] = title
+            path = log.with_name(f"rollout-{sid}.jsonl")
+            fake_clients.write(path, type="session_meta", payload=dict(id=sid, cwd=str(home / "star-map"), timestamp=now-300))
+            fake_clients.write(path, type="turn_context", payload=dict(model="sample-pro", effort="medium"))
+            fake_clients.write(path, timestamp=now-120, type="event_msg", payload=dict(type="user_message", message=prompt))
+            fake_clients.write(path, timestamp=now-60, type="event_msg", payload=dict(type="agent_message", message=reply))
+            fake_clients.write(path, timestamp=now-60, type="event_msg",
+                               payload=dict(type="token_count", info=dict(total_token_usage=dict(total_tokens=tokens))))
+            fake_clients.write(path, timestamp=now-60, type="event_msg", payload=dict(type="task_complete"))
+
     def records(engine, collector):
         actual = collector(home)
         present = {r["id"] for r in actual}
         if engine == "codex":
             for r in actual:
+                if r["id"] in report_titles:
+                    r.update(project="Atlas", title=report_titles[r["id"]])
                 if r["id"] == figure_id:
                     r.update(project="Atlas", title="调整首页房间顺序")
                 if r["id"] == historical:

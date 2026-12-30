@@ -5,6 +5,8 @@ import {attachVoice} from './voice.js'
 import {createTurnPanel,requestId} from './turns.js'
 import {createAttachments} from './attachments.js'
 import {createReferences} from './references.js'
+import {createReport} from './report.js'
+import {localScope} from './report-model.js'
 
 const $=id=>document.getElementById(id)
 const show=(id,on)=>{$(id).hidden=!on}
@@ -47,6 +49,13 @@ function row(m,p,api){
     article.firstElementChild.append(n)
   }
   if(m.streaming)article.classList.add('streaming')
+  if(m.role==='assistant'&&!m.streaming&&!progress){
+    const report=document.createElement('button')
+    report.type='button';report.className='iconBtn';report.dataset.makeSummary=''
+    report.title='为这条回复生成图文汇报';report.setAttribute('aria-label',report.title)
+    report.innerHTML=icon('chart-column')
+    article.firstElementChild.append(report)
+  }
   const quote=document.createElement('button')
   quote.type='button';quote.className='iconBtn quote'
   quote.title=user?'放回输入框':'引用到输入框'
@@ -90,6 +99,10 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
   const engine=()=>caps?.engines[provider]
   const draftKey=()=>timing==='ask'?'ask.'+originalKey():active()?'live.'+job.id:job?.key||task?.key||'new.'+project
   const pictures=createAttachments({key:draftKey,toast,changed:()=>{saveDraft();updateButton()}})
+  const reports=createReport({api,copy,visit:conversation,prepare:prepareReport,canCompose:()=>!form.hidden&&!sending,read:()=>({
+    messages:history.concat(live),task:taskByKey(job?.key)||task,job,control,
+    project,caption:caption(project),tasks:snapshot().tasks,partial:partial||job?.partial
+  })})
   const runningTarget=()=>active()||mode==='history'&&task?.status==='running'
   const turnInput=()=>!!(control&&!control.question&&(control.canSteer||canQueue()||canAsk())&&runningTarget())
   const turnId=c=>c?JSON.stringify([c.origin,c.subject,c.turn,provider,project,workspace()?.path]):''
@@ -173,6 +186,8 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
     saveDraft()
     voice.stop()
     panel.reset()
+    reports.reset()
+    show('makeReport',false)
     references.reset()
     show('studioTab',false)
     $('studioTab').removeAttribute('href')
@@ -241,6 +256,7 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
   }
   function header(){
     const fresh=mode==='new',jobs=mode==='recent'
+    show('makeReport',!fresh&&!jobs)
     show('questionContext',!!questionFor())
     relatedQuestions()
     $('studioTitle').textContent=jobs?'最近网页任务':fresh?'新建任务':task?.title||job?.title||'完整对话'
@@ -284,7 +300,7 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
           else if(!control&&caps)connect(generation)
         }
         permit()
-        if(!history.length||log.scrollHeight-log.scrollTop-log.clientHeight<80&&(!cursor||waiting()))readPage()
+        if(!history.length||(log.scrollHeight-log.scrollTop-log.clientHeight<80||reports.inView())&&(!cursor||waiting()))readPage()
         else if(history.length){
           note('historyNote','此会话有新进展。')
           $('historyNote').append(refreshButton())
@@ -415,6 +431,7 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
     if(hide&&!hidden){saveDraft();voice.stop();references.reset();pictures.update(false,true)}
     note('studioLock',reason)
     show('composer',!hide)
+    reports.updateActions()
     if(!hide&&hidden)restoreDraft()
     else if(!hide)updateButton()
   }
@@ -453,6 +470,21 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
     input.scrollTop=input.scrollHeight
     return true
   }
+  function prepareReport(){
+    if(form.hidden||sending)return
+    if(input.value.trim()||pictures.current()?.length){
+      toast('已保留你的草稿。清空输入框后可以填入汇报要求。')
+      input.focus()
+      return
+    }
+    if(canAsk()&&!asking())chooseTiming('ask')
+    if(input.value.trim()||pictures.current()?.length){
+      toast('已保留之前的问题草稿。')
+      return
+    }
+    if(insertDraft('请用图文汇报这项任务的最新进展。先用一句话说清结论，再说明限制和下一步。有可比较的实测数据时，请用表格列出各版本和带单位的指标。没有数据就直说，不要估算。'))input.focus()
+  }
+  const reportCommand=()=>!pictures.current()?.length&&['history','job'].includes(mode)?localScope(input.value):''
   async function saveNote({key,description,toDraft}){
     const gen=generation
     const binding=control?.turn
@@ -560,6 +592,14 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
     $('submitPrompt').disabled=blocked||!!problem||(!now&&!base.ready)||!input.value.trim()||sending||changedTurn()||(active()&&!turnInput())||!!lockReason()
     $('submitPrompt').querySelector('span').textContent=sending?'发送中…':asking()?'发送问题':now?'发送引导':
       turnInput()?'加入队列':questionFor()?'继续提问':task?'继续对话':'发送任务'
+    const scope=reportCommand()
+    if(scope&&!sending){
+      $('runHint').textContent=scope==='project'?'本地整理当前项目，不发送给模型':'本地整理当前对话，不发送给模型'
+      $('submitPrompt').disabled=blocked
+      $('submitPrompt').querySelector('span').textContent='生成汇报'
+    }
+    $('submitPrompt').querySelector('use').setAttribute('href','/icons.svg#'+(scope?'chart-column':'send'))
+    reports.updateActions()
     input.readOnly=sending
     $('speak').disabled=sending
     $('promptSize').textContent=input.value.length>2000?input.value.length.toLocaleString()+' / 32,000':'Ctrl / ⌘ + Enter'
@@ -590,11 +630,12 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
   }
   function bottom(){
     show('jumpLatest',false)
-    log.scrollTop=log.scrollHeight
-    requestAnimationFrame(()=>{if(dialog.open)log.scrollTop=log.scrollHeight})
+    const align=()=>{if(reports.visible())reports.place();else log.scrollTop=log.scrollHeight}
+    align()
+    requestAnimationFrame(()=>{if(dialog.open)align()})
   }
   log.addEventListener('scroll',()=>{
-    show('jumpLatest',mode!=='recent'&&!!mode&&log.scrollHeight-log.clientHeight-log.scrollTop>140)
+    show('jumpLatest',mode!=='recent'&&!!mode&&log.scrollHeight-log.clientHeight-log.scrollTop>140&&!reports.inView())
   },{passive:true})
   async function readPage(more=false){
     if(!task||loading)return
@@ -615,8 +656,9 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
         !history.length?'此会话暂未记录公开文字。':'')
       show('earlier',!!cursor)
       show('studioSave',!!history.length)
+      reports.sync()
       if(more)log.scrollTop=log.scrollHeight-distance
-      else bottom()
+      else if(!reports.inView()||distance<=log.clientHeight+80)bottom()
     }catch(e){
       if(current(gen)){note('historyNote','');trouble(e)}
     }finally{
@@ -713,6 +755,7 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
       else if(prior.length||!catchUp){history=prior;cursor=chunk.cursor}
       partial||=chunk.partial
       drawMessages('olderText',history)
+      reports.sync()
       show('earlier',!!cursor)
       if(atBottom)bottom()
       else if(!catchUp)log.scrollTop+=log.scrollHeight-oldHeight
@@ -762,7 +805,9 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
     if(job.messages){
       live=job.messages
       drawMessages('liveText',live)
+      reports.sync()
     }
+    reports.updateActions()
     // Dispatch may start before the client acknowledges its first message.
     // Pick up the original reply once it is safe to split history from live output.
     if(waiting()||running&&job.parentKey&&task&&!live.length)catchUpJob=job.id
@@ -771,7 +816,7 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
       loadPrior(generation,true)
     }
     if(follow)bottom()
-    else if(log.scrollHeight-log.scrollTop-log.clientHeight>140)show('jumpLatest',true)
+    else if(!reports.inView()&&log.scrollHeight-log.scrollTop-log.clientHeight>140)show('jumpLatest',true)
   }
   function schedule(gen,delay=750){
     clearTimeout(timeout)
@@ -914,7 +959,17 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
     }
   }
   async function submit(){
-    if(sending||form.hidden||!caps||$('submitPrompt').disabled||lockReason()||changedTurn())return
+    if(sending||form.hidden||!caps||$('submitPrompt').disabled)return
+    const scope=reportCommand()
+    if(scope){
+      voice.stop()
+      input.value=''
+      saveDraft()
+      updateButton()
+      reports.show(scope)
+      return
+    }
+    if(lockReason()||changedTurn())return
     const alternate=asking()?'ask':turnInput()&&control.origin==='deferred'?'defer':''
     if(turnInput()&&!alternate)return supplement(readOptions())
     if(active()&&alternate!=='ask')return
@@ -947,6 +1002,7 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
       retain(options)
       if(drafts.get(target)===draft)drafts.delete(target)
       if(!current(gen)){refresh();return}
+      reports.close()
       input.value=''
       draftContext=null
       sending=false
@@ -1068,6 +1124,7 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
       else toast('暂时找不到原对话，请刷新任务列表。')
     }
     else if(b.id==='runHistory'&&task)conversation(task)
+    else if(d.makeSummary!=null)reports.show('task',rendered.get(b.closest('article')))
     else if(d.copyLine!=null)copy(copyMap.get(b.closest('article')))
     else if(d.copyCode!=null)copy(b.nextElementSibling.querySelector('code').textContent)
     else if(d.quote&&!form.hidden&&!sending){
