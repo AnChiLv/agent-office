@@ -159,6 +159,14 @@
           <button id="studioClose" type="button" class="iconBtn" title="关闭窗口" aria-label="关闭窗口"><svg class="ico"><use href="/icons.svg#x"></use></svg></button>
         </div>
       </div>
+      <div id="questionContext" hidden>
+        <div><strong>独立问答 · 只读</strong><span>这里的问答不会发到原对话。</span></div>
+        <button type="button" class="btn" id="returnOriginal"><svg class="ico" aria-hidden="true"><use href="/icons.svg#arrow-left"></use></svg>返回原对话</button>
+      </div>
+      <details id="pastQuestions" hidden>
+        <summary><strong></strong><span></span></summary>
+        <div id="questionList"></div>
+      </details>
       <div id="studioLog" tabindex="0" role="region" aria-label="对话记录" hidden>
         <div id="studioJobs" hidden></div>
         <button class="studio-more" id="earlier" type="button" hidden>查看更早的对话</button>
@@ -175,13 +183,15 @@
         <button type="button" id="stopWeb" hidden>停止本轮</button>
       </div>
       <button type="button" class="subtle-link" id="jumpLatest" hidden>回到最新消息 ↓</button>
+      <button type="button" class="subtle-link" id="copyQuestionDraft" hidden><svg class="ico" aria-hidden="true"><use href="/icons.svg#copy"></use></svg>复制独立提问草稿</button>
       <div id="studioError" role="alert" hidden></div>
       <div id="studioLock" class="studio-note" hidden></div>
       <form id="composer" autocomplete="off" hidden>
         <div id="turnModes" hidden>
-          <div role="group" aria-label="补充发送时机">
+          <div role="group" aria-label="选择发送方式">
             <button type="button" id="steerMode" data-timing="steer" title="本轮补充，直接引导正在进行的任务">引导当前轮</button>
             <button type="button" id="queueMode" data-timing="enqueue">排到下一轮</button>
+            <button type="button" id="askMode" data-timing="ask" title="根据当前对话单独回答，原任务继续" hidden>现在提问</button>
           </div>
           <span id="turnHint" role="status"></span>
         </div>

@@ -23,6 +23,10 @@ GUID = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 MAX_FRAME = 4 * 1024 * 1024
 
 
+class Detached(Conflict):
+    """This RPC endpoint is not hosting the requested active turn."""
+
+
 class Connection:
     """Small, bounded RFC 6455 text client for the account's Unix socket only."""
 
@@ -156,8 +160,17 @@ class Connection:
 
 def _active(conn, task):
     sid = task["id"]
-    if sid not in conn.call("thread/loaded/list", {"limit": 500}, 2).get("data", []):
-        raise Conflict("该会话未接入当前 Codex 服务，请在原窗口补充。")
+    params = {"limit": 500}
+    for page in range(16):
+        result = conn.call("thread/loaded/list", params, 2 if not page else 10 + page)
+        if sid in result.get("data", []):
+            break
+        cursor = result.get("nextCursor")
+        if not cursor or cursor == params.get("cursor"):
+            raise Detached("当前连接无法直接引导这一轮。")
+        params["cursor"] = cursor
+    else:
+        raise Detached("暂时无法确认本轮连接。")
     thread = conn.call("thread/read", dict(threadId=sid, includeTurns=False), 3).get("thread") or {}
     state = thread.get("status") or {}
     if (thread.get("id") != sid or thread.get("cwd") != task["cwd"]
@@ -207,11 +220,19 @@ def interact(hub, key, body=None):
                             clientUserMessageId=client_id(body["id"]), input=input_block(body["prompt"])), 5)
             if ack.get("turnId") != tid:
                 raise OSError
+    except Detached:
+        if body is None:
+            from .deferred import attach
+            return attach(hub, task)
+        raise Conflict("当前连接已变化，未发送引导。请重新核对发送方式。") from None
     except Conflict:
         raise
     except (OSError, TypeError, ValueError, AttributeError, KeyError, RecursionError):
         if dispatched:
             raise Uncertain("未收到原窗口的确认。请先核对对话，避免重复发送。") from None
-        raise Conflict("无法连接当前账户的 Codex 服务。请在原窗口补充。") from None
+        if body is None:
+            from .deferred import attach
+            return attach(hub, task)
+        raise Conflict("当前连接已断开，未发送引导。请重新核对发送方式。") from None
     hub.library.invalidate()
     return dict(id=body["id"], action="steer")

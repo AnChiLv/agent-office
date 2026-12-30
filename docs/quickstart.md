@@ -49,6 +49,9 @@ Sign in to Codex CLI or Antigravity CLI directly on the server. Sending uses you
 | 引导当前轮 | Add context to the current Codex turn. Compatible web runs accept pasted images. A loaded IDE turn keeps its existing permissions |
 | 现在引导 | Send one queued text message to the active Codex turn after checking its current access settings. A matching receipt removes that entry from the queue |
 | 排到下一轮 | Queue a text follow-up for a web task. Reorder, edit or withdraw messages in 待发送. Stopping or failure pauses delivery |
+| 补到原对话 | If the original Codex turn has no input connection, queue a continuation in that same conversation once the verified turn succeeds |
+| 现在提问 | Ask a question immediately in a separate read-only fork of the saved context. 返回原对话 takes you back without interrupting the original task |
+| 展开最近回复 | Read the latest reply and enlarge local project images referenced by the assistant. External links remain text |
 | 任务备注 | Save a searchable local note without sending it to a model |
 | 回答问题 | Answer a non-secret request from a web Codex task |
 | 停止本轮 | Interrupt the selected web run after confirmation |

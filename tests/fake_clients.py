@@ -76,13 +76,25 @@ def live(home, args):
         elif op == "config/read":
             assert data["cwd"] == str(Path.cwd())
             reply(config={"mcp_servers":{"test-server":{"enabled":True,"command":"PRIVATE"}}})
-        elif op in ("thread/resume", "thread/start"):
+        elif op == "thread/queue/list":
+            assert data["limit"] == 1
+            reply(data=[{"id": "external"}] if (home / "native-queue").exists() else [], nextCursor=None)
+        elif op == "thread/turns/list":
+            assert data == dict(threadId=sid, limit=1, itemsView="notLoaded")
+            events = [json.loads(row)["payload"] for row in path.read_text().splitlines()]
+            last = next(e["turn_id"] for e in reversed(events) if e.get("type") == "task_started")
+            reply(data=[dict(id="another" if (home / "changed-turn").exists() else last, status="completed")])
+        elif op in ("thread/resume", "thread/start", "thread/fork"):
             settings = data
             assert data["cwd"] == str(Path.cwd()) and data["approvalPolicy"] == "never"
             assert data["runtimeWorkspaceRoots"] == [data["cwd"]]
             assert data["config"]["sandbox_workspace_write"]["network_access"] is False
             assert data["config"]["mcp_servers"] == {"test-server":{"enabled":False}}
-            sid = data.get("threadId") or str(uuid.uuid4())
+            fork = op == "thread/fork"
+            if fork:
+                assert data.get("threadId") and data["sandbox"] == "read-only"
+                assert not data.get("attachToSource")
+            sid = str(uuid.uuid4()) if fork else data.get("threadId") or str(uuid.uuid4())
             tid = str(uuid.uuid4())
             path = home / ".codex/sessions" / f"rollout-{sid}.jsonl"
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -92,7 +104,10 @@ def live(home, args):
                            writableRoots=[], networkAccess=False, excludeSlashTmp=True, excludeTmpdirEnvVar=True)
             if (home / "unsafe").exists():
                 sandbox["networkAccess"] = True
-            reply(thread={"id": sid}, model=data["model"], cwd=data["cwd"], approvalPolicy="never",
+            thread = dict(id=sid, status={"type":"idle"})
+            if fork:
+                thread["forkedFromId"] = "wrong" if (home / "wrong-parent").exists() else data["threadId"]
+            reply(thread=thread, model=data["model"], cwd=data["cwd"], approvalPolicy="never",
                   runtimeWorkspaceRoots=[data["cwd"]], sandbox=sandbox)
         elif op == "turn/start":
             prompt = data["input"][0]["text"]

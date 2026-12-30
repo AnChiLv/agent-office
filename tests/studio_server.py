@@ -63,11 +63,32 @@ def fixture(home):
         for kind, message in (("user_message", "请核对第 %d 组照片。" % (i+1)), ("agent_message", text)):
             fake_clients.write(log, timestamp=stamp, type="event_msg", payload=dict(type=kind, message=message))
 
+    figure_id = None
+    if "--figures" in sys.argv:
+        project = home / "star-map"
+        (project / "报告/首页 01.png").write_bytes((Path(__file__).resolve().parents[1] / "docs/home.png").read_bytes())
+        figure_id = str(uuid.uuid4())
+        report = log.with_name(f"rollout-{figure_id}.jsonl")
+        fake_clients.write(report, type="session_meta", payload=dict(id=figure_id, cwd=str(project)))
+        fake_clients.write(report, type="turn_context", payload=dict(model="sample-pro", effort="medium"))
+        for path, prompt, reply in (
+            (report, "怎样把「旅行手册」加到首页，又不改变前两个项目的顺序？",
+             "打开「布置首页」，把「旅行手册」拖到 **03**，再点「保存首页」。前两个项目会留在原位。\n\n"
+             "![首页项目 · 第三个位置可用](报告/首页 01.png)"),
+            (log, "检查相册项目以外的图片。", "![外部参考](https://images.invalid/example.png)\n\n"
+             "![其他项目](../star-map/报告/首页 01.png)\n\n![本项目未找到](报告/首页 01.png)"),
+        ):
+            fake_clients.write(path, timestamp=now-66, type="event_msg", payload=dict(type="user_message", message=prompt))
+            fake_clients.write(path, timestamp=now-60, type="event_msg", payload=dict(type="agent_message", message=reply))
+            fake_clients.write(path, timestamp=now-60, type="event_msg", payload=dict(type="task_complete"))
+
     def records(engine, collector):
         actual = collector(home)
         present = {r["id"] for r in actual}
         if engine == "codex":
             for r in actual:
+                if r["id"] == figure_id:
+                    r.update(project="Atlas", title="调整首页房间顺序")
                 if r["id"] == historical:
                     if r["status"] == "unknown":
                         r.update(next(v for v in samples["codex"] if v["id"] == historical))

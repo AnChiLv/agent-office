@@ -31,6 +31,19 @@
 #studioClose .ico{width:20px;height:20px}
 #studioLock,#studioError,#studioRunLine{padding:12px 24px;line-height:1.65;font-size:13px;overflow-wrap:anywhere}
 #studioLock{background:#f6f8f4;color:#516353;border-top:1px solid var(--rule)}
+#questionContext{display:flex;align-items:center;justify-content:space-between;gap:10px;flex:none;padding:9px 23px;background:#eef4fc;color:#344f72;border-bottom:1px solid #dbe5f1;font-size:13px;line-height:1.6}
+#questionContext span{margin-left:12px;font-size:12px}
+#returnOriginal{padding:7px 11px;color:#28486d;border-color:#c6d7ed;flex:none}
+#pastQuestions{flex:none;background:#f3f7fd;border-bottom:1px solid #dbe5f1;color:#344f72;font-size:13px}
+#pastQuestions summary,#questionList button{display:flex;align-items:center;width:100%;gap:12px;padding:10px clamp(12px,3vw,24px);cursor:pointer;text-align:left}
+#pastQuestions summary::-webkit-details-marker{display:none}
+#pastQuestions summary:after{content:'';width:6px;height:6px;transform:rotate(45deg);border:solid currentColor;border-width:0 1.5px 1.5px 0;margin:-4px 3px 0 auto;flex:none}
+#pastQuestions[open] summary:after{transform:rotate(225deg);margin-top:3px}
+#pastQuestions strong,#questionList small{white-space:nowrap;flex:none}
+#pastQuestions span{white-space:nowrap;text-overflow:ellipsis;overflow:hidden;min-width:0}
+#questionList{max-height:min(190px,24dvh);overflow:auto;overscroll-behavior:contain;background:#fbfdff}
+#questionList button{justify-content:space-between;border-top:1px solid #e6edf5;color:#28486d}
+#questionList button:hover,#pastQuestions summary:hover{background:#e9f1fb}
 #studioError{background:#fff3de;color:#90511f;overflow-y:auto;max-height:118px}
 .studio-note{font-size:13px;color:var(--weak);text-align:center;margin:0 auto;width:100%;padding:14px 0}
 #studioLog{overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;min-height:96px;flex:auto;outline-offset:-3px;background:#fbfcf9;padding:16px 27px}
@@ -174,7 +187,8 @@
 #turnModes [role=group]{border-radius:10px;gap:2px;padding:3px;background:#f0f4f0}
 #turnModes button{color:#536259;padding:6px 13px;border-radius:8px;font-size:13px;font-weight:600;line-height:1.45}
 #turnModes button[aria-pressed=true]{background:white;color:#17573e;box-shadow:0 1px 3px #194a3826}
-#turnModes #steerMode[aria-pressed=true]{color:white;background:var(--green-dark)}
+#turnModes #steerMode[aria-pressed=true],#turnModes:has(#askMode:not([hidden])) #queueMode[aria-pressed=true]{color:white;background:var(--green-dark)}
+#turnModes #askMode[aria-pressed=true]{color:white;background:#365c86}
 #turnModes #steerMode:not([aria-pressed=true]):hover{color:#17573e;background:#ddecdf}
 #turnHint{color:var(--weak);font-size:12px}
 #turnHint.received{color:var(--green-dark);font-weight:580}
@@ -183,7 +197,7 @@
 #draftWarning button{white-space:nowrap;text-decoration:underline}
 #studioRunLine{flex-wrap:wrap}
 #studioRunLine #runState{min-width:0;overflow-wrap:anywhere}
-#jumpLatest{align-self:center;line-height:1.4;padding:5px 10px;color:var(--green-dark);font-size:12px}
+#jumpLatest,#copyQuestionDraft{align-self:center;line-height:1.4;padding:5px 10px;color:var(--green-dark);font-size:12px}
 .turn-pill{border-radius:8px;padding:5px 9px;font-size:12.5px;color:#245941;background:#ebf5ec;white-space:nowrap;font-weight:580}
 .turn-pill:hover{background:#d4ead8}
 #turnAsk,#turnQueue.caution{color:#844514;background:#fff0cd}
@@ -240,6 +254,9 @@
 .answer-option:is(:hover,:focus){background:#eff8f1;border-color:#98b8a1}
 .answer-option strong{font-size:13.5px;font-weight:610}
 @media(max-width:620px){
+  #questionContext{padding:8px 13px}
+  #questionContext span{display:block;margin:0;line-height:1.4}
+  #returnOriginal{font-size:12.5px;padding:7px 9px}
   #turnContents{padding:15px}
   #turnContents textarea{font-size:16px}
   #queueEdit .form-actions .btn{padding-inline:10px;font-size:13px}

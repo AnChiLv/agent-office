@@ -30,7 +30,8 @@ def environment(home):
     paths = [home / ".local/bin", home / ".gemini/bin", "/usr/local/bin", "/usr/bin", "/bin", "/snap/bin"]
     env.update(HOME=str(home), USER=account(), LOGNAME=account(),
                PATH=os.pathsep.join(map(str, paths)), LANG="C.UTF-8",
-               CI="1", NO_COLOR="1", TERM="dumb", GIT_TERMINAL_PROMPT="0")
+               CI="1", NO_COLOR="1", TERM="dumb", GIT_TERMINAL_PROMPT="0",
+               CUDA_VISIBLE_DEVICES="", NVIDIA_VISIBLE_DEVICES="void")
     return env
 
 

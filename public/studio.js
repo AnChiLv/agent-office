@@ -1,6 +1,6 @@
 import {html,icon,avatar,taskAvatar,paintFaces} from './view.js'
 import {STATES,ROLES,compact,fullTime,relativeTime} from './model.js'
-import {formatReply} from './reading.js'
+import {renderReply} from './reading.js'
 import {attachVoice} from './voice.js'
 import {createTurnPanel,requestId} from './turns.js'
 import {createAttachments} from './attachments.js'
@@ -27,7 +27,7 @@ function retain(opts){
   const next={model,speed:speed==='inherit'?prefs(provider).speed||'default':speed,effort}
   try{localStorage.setItem('office.engine.'+provider,JSON.stringify(next))}catch{}
 }
-function row(m,p){
+function row(m,p,api){
   const user=m.role==='user',progress=m.kind==='progress',name=user?'我':ROLES[p]||'助手'
   const time=m.at?fullTime(m.at):''
   const article=document.createElement('article')
@@ -40,7 +40,7 @@ function row(m,p){
   if(user||m.text.length>160000){
     body.textContent=m.text
     body.classList.add('literal')
-  }else body.innerHTML=formatReply(m.text)
+  }else renderReply(body,m.text,m.role==='assistant'?m.figures:null,api)
   if(m.imageCount){
     const n=document.createElement('small')
     n.textContent='附图 '+m.imageCount+' 张'
@@ -71,19 +71,27 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
   let deliveryError='',guidedTurn='',guidingLabel=''
   let generation=0,mode='',task=null,project='',provider='',caps=null,job=null
   let cursor=null,history=[],partial=false,live=[],loading=false,sending=false,stopConfirm=false
-  let timeout,loadTimer,lastKnown=0
+  let timeout,loadTimer,lastKnown=0,catchUpJob=''
   const drafts=new Map(),copyMap=new WeakMap(),rendered=new WeakMap()
   const snapshot=()=>getSnapshot()||{}
   const current=gen=>dialog.open&&gen===generation
   const active=()=>job?.status==='running'
+  const waiting=()=>active()&&!!job.deferred
+  const webQuestion=t=>t?.webQuestion===true&&t.branchKind==='question'&&!!t.parent
+  const questionFor=()=>job?.questionFor||(webQuestion(task)?task.parent:'')
+  const canQueue=()=>control?.canQueue&&!questionFor()
+  const canAsk=()=>control?.canAsk&&!questionFor()&&(control.origin==='deferred'||waiting())
+  const asking=()=>timing==='ask'&&canAsk()
+  const originalKey=()=>job?.key||task?.key||control?.subject
+  const questionDraft=()=>originalKey()&&drafts.get('ask.'+originalKey())?.text
   const taskByKey=k=>k&&snapshot().tasks?.find(t=>t.key===k)
   const caption=p=>snapshot().layout?.primary?.find(r=>r.project===p)?.label||p
   const workspace=()=>caps?.workspaces.find(x=>x.project===project)
   const engine=()=>caps?.engines[provider]
-  const draftKey=()=>active()?'live.'+job.id:job?.key||task?.key||'new.'+project
+  const draftKey=()=>timing==='ask'?'ask.'+originalKey():active()?'live.'+job.id:job?.key||task?.key||'new.'+project
   const pictures=createAttachments({key:draftKey,toast,changed:()=>{saveDraft();updateButton()}})
   const runningTarget=()=>active()||mode==='history'&&task?.status==='running'
-  const turnInput=()=>!!(control&&!control.question&&(control.canSteer||control.canQueue)&&runningTarget())
+  const turnInput=()=>!!(control&&!control.question&&(control.canSteer||canQueue()||canAsk())&&runningTarget())
   const turnId=c=>c?JSON.stringify([c.origin,c.subject,c.turn,provider,project,workspace()?.path]):''
   const target=()=>turnInput()?turnId(control):''
   const action=()=>turnInput()?timing:mode==='new'?'new':'continue'
@@ -96,8 +104,8 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
     return {label,settings,access}
   }
   const readOptions=()=>({model:$('runModel').value,effort:$('runEffort').value,
-    speed:$('runSpeed').value,access:$('runAccess').value})
-  const context=()=>({target:target(),action:action(),options:action()==='enqueue'?readOptions():null})
+    speed:$('runSpeed').value,access:asking()||questionFor()?'read-only':$('runAccess').value})
+  const context=()=>({target:target(),action:action(),options:['enqueue','ask'].includes(action())?readOptions():null})
   const references=createReferences({input,api,toast,stopVoice:voice.stop,
     binding:()=>snapshot().canReference&&caps&&!form.hidden&&!sending&&workspace()&&!workspace().error&&
       (!turnInput()||control.origin!=='ide'||task?.cwd===workspace().path)
@@ -132,8 +140,8 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
     draftContext=draft?.context||null
     if(turnInput()&&draftContext){
       if(draftContext.action==='steer'&&control.canSteer)timing='steer'
-      if(draftContext.action==='enqueue'&&control.canQueue){
-        timing='enqueue'
+      if((draftContext.action==='enqueue'&&canQueue())||(draftContext.action==='ask'&&canAsk())){
+        timing=draftContext.action
         $('runAccess').value='read-only'
         const saved=draftContext.options
         if(draftContext.target===target()&&engine().ready&&workspace()&&!workspace().error&&
@@ -143,7 +151,7 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
           $('runSpeed').value=saved.speed
           if(!$('runSpeed').value)$('runSpeed').selectedIndex=0
           // Reinstate write access only when the full queued request is still valid.
-          if($('runSpeed').value===saved.speed&&$('runEffort').value===saved.effort&&
+          if(!asking()&&$('runSpeed').value===saved.speed&&$('runEffort').value===saved.effort&&
             [...$('runAccess').options].some(o=>o.value===saved.access))$('runAccess').value=saved.access
         }
       }
@@ -174,12 +182,17 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
     input.placeholder='输入任务内容，也可以点麦克风听写…'
     input.setAttribute('aria-label','任务内容')
     mode=''
+    catchUpJob=''
+    $('pastQuestions').open=false
+    show('pastQuestions',false)
+    $('pastQuestions').querySelector('span').textContent=''
+    $('questionList').replaceChildren()
     history=[];live=[];cursor=null;task=null;job=null;caps=null
     input.value=''
     loading=sending=partial=stopConfirm=false
     for(const id of ['studioJobs','olderText','liveText','runState','studioTitle','studioFace','studioContext','runPath',
                      'runProject','runModel','runEffort','runSpeed','runAccess'])$(id).replaceChildren()
-    for(const id of ['studioLog','studioJobs','earlier','studioError','historyNote','studioRunLine','studioLock',
+    for(const id of ['studioLog','studioJobs','earlier','studioError','historyNote','studioRunLine','studioLock','questionContext','copyQuestionDraft',
                      'engineWarning','runHistory','stopWeb','composer'])show(id,false)
     if(dialog.contains($('toast')))document.body.appendChild($('toast'))
   }
@@ -214,11 +227,25 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
       document.title=key?[caption(project),ROLES[provider],'Agent Office'].filter(Boolean).join(' · '):'Agent Office · 项目办公室'
     }
   }
+  function relatedQuestions(){
+    const holder=$('pastQuestions'),key=originalKey()
+    const items=key&&!questionFor()?(snapshot().tasks||[]).filter(t=>webQuestion(t)&&t.parent===key&&!t.archived):[]
+    holder.hidden=!items.length
+    if(!items.length)return
+    holder.querySelector('strong').textContent='独立问答 · '+items.length
+    holder.querySelector('span').textContent=items[0].title
+    const list=$('questionList')
+    const rows=items.map(t=>`<button type="button" data-view-question="${html(t.key)}"><span>${html(t.title)}</span>
+      <small>${html(STATES[t.status]||'')} · ${html(relativeTime(t.updatedAt))}</small></button>`).join('')
+    if(list.innerHTML!==rows&&!list.contains(document.activeElement))list.innerHTML=rows
+  }
   function header(){
     const fresh=mode==='new',jobs=mode==='recent'
+    show('questionContext',!!questionFor())
+    relatedQuestions()
     $('studioTitle').textContent=jobs?'最近网页任务':fresh?'新建任务':task?.title||job?.title||'完整对话'
     $('studioTitle').title=$('studioTitle').textContent
-    const tag=task?.branchKind==='agent'?'子代理':task?.branchKind==='question'?'追问':''
+    const tag=questionFor()?'独立问答':task?.branchKind==='agent'?'子代理':task?.branchKind==='question'?'追问':''
     $('studioContext').textContent=jobs?'显示本次服务启动后，由网页发起的最近 20 项任务':
       fresh?'在已登记的项目中开始一段对话':[caption(project),ROLES[provider],tag,job?.model||task?.model].filter(Boolean).join(' · ')
     $('studioFace').innerHTML=jobs?icon('history'):task?taskAvatar(task,40):avatar(provider||'codex',40,'running')
@@ -236,42 +263,54 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
   function sync(next){
     show('newTask',next.canCompose)
     const n=next.runs?.filter(r=>r.status==='running').length||0
-    const waiting=next.runs?.filter(attention).length||0
+    const alerts=next.runs?.filter(attention).length||0
     show('recentWeb',!!next.runs?.length)
     const count=$('recentWeb').querySelector('b')
-    count.hidden=!n&&!waiting;count.textContent=waiting?'!':n||''
-    count.classList.toggle('pending-answer',!!waiting)
-    $('recentWeb').title='最近网页任务'+(waiting?' · '+waiting+' 项待处理':'')+(n?' · '+n+' 进行中':'')
+    count.hidden=!n&&!alerts;count.textContent=alerts?'!':n||''
+    count.classList.toggle('pending-answer',!!alerts)
+    $('recentWeb').title='最近网页任务'+(alerts?' · '+alerts+' 项待处理':'')+(n?' · '+n+' 进行中':'')
     $('recentWeb').setAttribute('aria-label',$('recentWeb').title)
     for(const r of next.runs||[])if(r.status!=='running'&&r.id!==job?.id)moveDraft(r.id,r.key)
     if(!dialog.open)return
+    relatedQuestions()
     panel.update(control,noteTarget())
     if(mode==='recent')drawRecent()
-    else if(mode==='history'&&task&&!job){
-      const latest=taskByKey(task.key)
-      if(latest&&(latest.updatedAt!==lastKnown||latest.status!==task.status)){
+    else if((mode==='history'&&task&&!job)||waiting()){
+      const latest=taskByKey(originalKey())
+      if(latest&&(latest.updatedAt!==lastKnown||latest.status!==task?.status)){
         task=latest
-        if(task.status!=='running')setControl(null)
-        else if(!control&&caps)connect(generation)
+        if(!waiting()){
+          if(task.status!=='running')setControl(null)
+          else if(!control&&caps)connect(generation)
+        }
         permit()
-        if(!history.length||log.scrollHeight-log.scrollTop-log.clientHeight<80&&!cursor)readPage()
+        if(!history.length||log.scrollHeight-log.scrollTop-log.clientHeight<80&&(!cursor||waiting()))readPage()
         else if(history.length){
           note('historyNote','此会话有新进展。')
           $('historyNote').append(refreshButton())
         }
       }else permit()
+    }else if(job&&!active()&&caps){
+      // The local task index may still say "running" when the web run ends.
+      const latest=taskByKey(job.key)
+      if(latest){
+        const first=!task
+        task=latest
+        if(first){header();exportLabel();show('runHistory',true);setup()}
+        else permit()
+      }
     }
   }
   function refreshButton(){
     const b=document.createElement('button')
     b.type='button';b.className='subtle-link';b.textContent='查看最新'
-    b.addEventListener('click',()=>conversation(task))
+    b.addEventListener('click',()=>waiting()?readPage():conversation(task))
     return b
   }
   function drawRecent(){
     const items=snapshot().runs||[]
     $('studioJobs').innerHTML=items.map(r=>`<button type="button" class="job-row" data-job="${html(r.id)}">
-      ${avatar(r.provider,34,r.status)}<span><strong>${html(r.title)}</strong><small>${html(caption(r.project))} · ${relativeTime(r.startedAt)}</small></span>
+      ${avatar(r.provider,34,r.status)}<span><strong>${html(r.title)}</strong><small>${html(caption(r.project))} · ${r.questionFor?'独立问答 · ':r.deferred?'等待原对话 · ':''}${relativeTime(r.startedAt)}</small></span>
       <span class="mini-status ${attention(r)?'waiting':r.status}">${attention(r)||STATES[r.status]}${r.pendingCount&&!attention(r)?' · 排队 '+r.pendingCount:''}</span>${icon('chevron-right')}</button>`).join('')
     paintFaces($('studioJobs'))
     show('studioJobs',true)
@@ -332,20 +371,21 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
     $('runPath').title=w?.path||''
     const choices=[['read-only',provider==='gemini'?'规划模式':'只读']]
     const match=!task||task.cwd===w?.path||provider==='codex'
-    if(w?.writable&&match)choices.push(['workspace-write','项目内编辑'])
+    if(w?.writable&&match&&!asking()&&!questionFor())choices.push(['workspace-write','项目内编辑'])
     fill($('runAccess'),choices,'read-only')
     updateButton()
   }
   function setModel(effort,speed){
     const saved=prefs(provider),m=engine().models.find(x=>x.id===$('runModel').value)
     if(!m)return
-    if((task||active())&&provider==='codex'){
+    if((task||active())&&provider==='codex'&&!asking()){
       const known=speeds[task?.speed]||speeds[job?.speed]
       const allowed=engine().interactive?m.speeds.map(s=>[s,speeds[s]||s]):[]
       fill($('runSpeed'),[['inherit',known?known+' · 沿用':'沿用会话'],...allowed],'inherit')
       $('runSpeed').title=allowed.length?'选择下一轮的速度':'当前版本续写时沿用会话速度'
     }else{
-      fill($('runSpeed'),m.speeds.map(s=>[s,provider==='gemini'?'随模型':speeds[s]]),speed||saved.speed||'default')
+      const preferred=speed==='inherit'?task?.speed||job?.speed:speed||saved.speed
+      fill($('runSpeed'),m.speeds.map(s=>[s,provider==='gemini'?'随模型':speeds[s]]),preferred||'default')
       $('runSpeed').title=provider==='gemini'?'模型决定速度':'选择本次任务的服务速度'
     }
     const choices=(m.efforts.length?m.efforts:['']).map(e=>[e,e?(levels[e]||e)+(e==='ultra'?'':' · '+e):'默认'])
@@ -358,7 +398,7 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
     if(turnInput())return ''
     if(active())return control?.question?'请先回答上方问题，任务会在收到答复后继续。':''
     if(!task)return '此轮暂未关联到本地会话。你仍可查看本轮输出。'
-    if(task.parent||task.branchKind!=='main')return '这是独立分支。请回到主任务继续对话。'
+    if((task.parent||task.branchKind!=='main')&&!webQuestion(task))return '这是独立分支。请回到主任务继续对话。'
     if(task.archived)return '已归档会话仅供阅读。'
     if(task.source==='Gemini CLI'||!allowedId.test(task.id))return '此来源暂时只能在原客户端继续。'
     if(!workspace())return '该项目尚未登记可执行的目录，当前仅供阅读。'
@@ -369,6 +409,7 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
   }
   function permit(){
     if(!caps||mode==='recent'){show('composer',false);return}
+    show('copyQuestionDraft',!questionFor()&&!canAsk()&&(!runningTarget()||control)&&questionDraft())
     const reason=lockReason(),hidden=form.hidden
     const hide=!!reason||(active()&&!turnInput())
     if(hide&&!hidden){saveDraft();voice.stop();references.reset();pictures.update(false,true)}
@@ -378,6 +419,7 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
     else if(!hide)updateButton()
   }
   function setControl(c){
+    const wasAsking=timing==='ask'
     control=c
     if(!c){attachment='';clearTimeout(attachTimer)}
     const label=turnId(c)
@@ -387,15 +429,16 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
       guidedTurn=''
       stopConfirm=false;confirmTurn=''
     }
-    if(changed||!timing&&c||timing==='steer'&&!c?.canSteer||timing==='enqueue'&&!c?.canQueue){
+    if(changed||!timing&&c||timing==='steer'&&!c?.canSteer||timing==='enqueue'&&!canQueue()||wasAsking&&!canAsk()){
       voice.stop()
       if(timing==='enqueue')$('runAccess').value='read-only'
-      timing=c?.canSteer?'steer':c?.canQueue?'enqueue':''
+      timing=wasAsking&&canAsk()?'ask':c?.canSteer?'steer':canQueue()?'enqueue':canAsk()?'ask':''
     }
     panel.update(c,noteTarget())
     if(!caps)return
-    if(changed&&c&&active()){
-      header()
+    if((changed&&c&&active())||(wasAsking&&timing!=='ask')){
+      // A new turn must not inherit a question that was meant to stay separate.
+      if(wasAsking){show('composer',false);input.value='';draftContext=null}
       setup()
     }else permit()
   }
@@ -450,12 +493,22 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
     if(same())attachTimer=setTimeout(()=>connect(gen),12000)
   }
   function chooseTiming(next){
-    if(!turnInput()||sending||!(next==='steer'?control.canSteer:control.canQueue))return
+    if(!turnInput()||sending||!(next==='steer'?control.canSteer:next==='ask'?canAsk():canQueue()))return
     if(timing!==next){
-      const stale=changedTurn()
       voice.stop()
-      timing=next
-      if(!stale)saveDraft(true)
+      if(timing==='ask'||next==='ask'){
+        // Separate questions never share a draft or file permissions with the original.
+        saveDraft()
+        const {effort,speed}=readOptions()
+        timing=next
+        setModel(effort,speed)
+        setProject()
+        restoreDraft()
+      }else{
+        const stale=changedTurn()
+        timing=next
+        if(!stale)saveDraft(true)
+      }
     }
     updateButton()
     input.focus()
@@ -465,21 +518,22 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
     show('turnModes',liveMode)
     show('runControls',!now)
     show('draftWarning',changedTurn())
-    $('keepDraft').textContent=now?'用作本轮补充':liveMode?'用作排队草稿':'转为下一轮草稿'
-    input.placeholder=now?'补充本轮要求，例如“先检查原因，暂时别改文件”…':liveMode?'本轮成功后，把这条要求作为下一轮发送…':
-      task?'继续这段对话…':'输入任务内容，也可以点麦克风听写…'
-    input.setAttribute('aria-label',now?'引导当前轮，补充任务要求':liveMode?'下一轮任务描述':'任务内容')
+    $('keepDraft').textContent=asking()?'用作独立提问':now?'用作本轮补充':liveMode?'用作排队草稿':'转为下一轮草稿'
+    input.placeholder=asking()?'想了解原任务的哪一部分？':now?'补充本轮要求，例如“先检查原因，暂时别改文件”…':
+      liveMode?'本轮成功后，把这条要求作为下一轮发送…':questionFor()?'继续这段只读问答…':task?'继续这段对话…':'输入任务内容，也可以点麦克风听写…'
+    input.setAttribute('aria-label',asking()?'独立提问':now?'引导当前轮，补充任务要求':liveMode?'下一轮任务描述':'任务内容')
     if(!liveMode)return false
     const {label}=steerTarget()
     $('steerMode').title='本轮补充 · 直接发给'+label+'，不会新开一轮'
-    for(const [id,action,can] of [['steerMode','steer',control.canSteer],['queueMode','enqueue',control.canQueue]]){
+    $('queueMode').textContent=canAsk()?'补到原对话':'排到下一轮'
+    for(const [id,action,can] of [['steerMode','steer',control.canSteer],['queueMode','enqueue',canQueue()],['askMode','ask',canAsk()]]){
       show(id,can)
       $(id).disabled=sending
       $(id).setAttribute('aria-pressed',String(timing===action))
     }
     const received=now&&guidedTurn===stage&&!input.value.trim()&&!sending
     const hint=guidingLabel?guidingLabel+' · 发送中':now?label+' · '+(received?'已收到引导':'直接补充'):
-      control.canSteer?'本轮成功后发送':'仅支持排队'
+      asking()?'独立只读回答':canAsk()?'本轮成功后自动发送':control.canSteer?'本轮成功后发送':'仅支持排队'
     if($('turnHint').textContent!==hint)$('turnHint').textContent=hint
     $('turnHint').classList.toggle('received',received)
     return now
@@ -501,10 +555,11 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
       provider==='gemini'?'使用 Antigravity 规划模式':'本轮只读'
     const tier=$('runSpeed').value==='inherit'?task?.speed||job?.speed:$('runSpeed').value
     const speed=['fast','ultrafast'].includes(tier)?' · 快速模式会增加用量':''
-    $('runHint').textContent=now?steerTarget().settings:
+    $('runHint').textContent=asking()?'根据当前对话回答，原任务继续'+speed:now?steerTarget().settings:
       (turnInput()?safety.replace('本轮','下一轮'):safety)+speed
     $('submitPrompt').disabled=blocked||!!problem||(!now&&!base.ready)||!input.value.trim()||sending||changedTurn()||(active()&&!turnInput())||!!lockReason()
-    $('submitPrompt').querySelector('span').textContent=sending?'发送中…':now?'发送引导':turnInput()?'加入队列':task?'继续对话':'发送任务'
+    $('submitPrompt').querySelector('span').textContent=sending?'发送中…':asking()?'发送问题':now?'发送引导':
+      turnInput()?'加入队列':questionFor()?'继续提问':task?'继续对话':'发送任务'
     input.readOnly=sending
     $('speak').disabled=sending
     $('promptSize').textContent=input.value.length>2000?input.value.length.toLocaleString()+' / 32,000':'Ctrl / ⌘ + Enter'
@@ -513,7 +568,7 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
   function drawMessages(id,items,append=false){
     const holder=$(id)
     const render=m=>{
-      const el=row(m,provider)
+      const el=row(m,provider,api)
       copyMap.set(el,m.text)
       rendered.set(el,m)
       return el
@@ -523,8 +578,11 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
     let index=0
     while(index<items.length&&index<holder.children.length){
       const prior=rendered.get(holder.children[index]),m=items[index]
-      if(!prior||prior.text!==m.text||prior.at!==m.at||prior.kind!==m.kind||
+      if(!prior||prior.text!==m.text||prior.at!==m.at||prior.kind!==m.kind||prior.role!==m.role||
           prior.streaming!==m.streaming||prior.imageCount!==m.imageCount)break
+      // Older references can expire while later messages stay unchanged.
+      if(prior.figures!==m.figures&&JSON.stringify(prior.figures)!==JSON.stringify(m.figures))
+        holder.children[index].replaceWith(render(m))
       index++
     }
     while(holder.children.length>index)holder.lastElementChild.remove()
@@ -540,16 +598,16 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
   },{passive:true})
   async function readPage(more=false){
     if(!task||loading)return
-    const gen=generation
+    const gen=generation,source=task,duringWait=waiting()
     loading=true
     $('earlier').disabled=true
     if(!more&&!history.length)note('historyNote','正在读取对话…')
     try{
-      const result=await api('history',{key:task.key,...(more?{cursor}:{})})
-      if(!current(gen))return
+      const result=await api('history',{key:source.key,...(more?{cursor}:{})})
+      if(!current(gen)||task?.key!==source.key||duringWait&&!waiting())return
       const distance=log.scrollHeight-log.scrollTop
       cursor=result.cursor
-      if(!more){history=[];partial=false;lastKnown=task.updatedAt}
+      if(!more){history=[];partial=false;lastKnown=source.updatedAt}
       partial||=result.partial
       history=[...result.messages,...history]
       drawMessages('olderText',result.messages,more)
@@ -633,31 +691,39 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
     note('historyNote','正在读取本轮输出…')
     if(!await detect(gen))return
     await poll(gen,0)
-    if(current(gen)&&active()&&job.parentKey&&task)await loadPrior(gen)
+    if(current(gen)&&task&&(waiting()||job?.id===catchUpJob))await readPage()
+    else if(current(gen)&&active()&&job.parentKey&&task)await loadPrior(gen)
   }
-  async function loadPrior(gen){
+  async function loadPrior(gen,catchUp=false){
     // A resumed job already mirrors its web turns. Prepend only the portion
     // before the first prompt in this job, then use normal cursor pagination.
     const key=task.key,started=job.startedAt,id=job.id
     try{
       const chunk=await api('history',{key,limit:60})
-      if(!current(gen)||job?.id!==id||history.length||!live.length)return
+      if(!current(gen)||job?.id!==id||history.length&&!catchUp||!live.length)return
       const atBottom=log.scrollHeight-log.scrollTop-log.clientHeight<70
       const oldHeight=log.scrollHeight
-      const i=chunk.messages.findIndex(m=>m.role==='user'&&m.text===live[0].text&&(!m.at||m.at>=started-1))
-      history=i>=0?chunk.messages.slice(0,i):chunk.messages.filter(m=>m.at&&m.at<started)
-      cursor=chunk.cursor
-      partial=chunk.partial
+      const first=live[0]
+      const i=chunk.messages.findIndex(m=>m.role==='user'&&m.text===first.text&&(!m.at||m.at>=started-1))
+      const prior=i>=0?chunk.messages.slice(0,i):chunk.messages.filter(m=>
+        catchUp?(!first.at||!m.at||m.at<=first.at):m.at&&m.at<started)
+      const last=history.at(-1)
+      const overlap=last?prior.findIndex(m=>m.at===last.at&&m.role===last.role&&m.text===last.text):-1
+      if(overlap>=0)history.push(...prior.slice(overlap+1))
+      else if(prior.length||!catchUp){history=prior;cursor=chunk.cursor}
+      partial||=chunk.partial
       drawMessages('olderText',history)
       show('earlier',!!cursor)
       if(atBottom)bottom()
-      else log.scrollTop+=log.scrollHeight-oldHeight
+      else if(!catchUp)log.scrollTop+=log.scrollHeight-oldHeight
     }catch{
       if(current(gen))note('historyNote','暂未加载前面的对话，当前任务仍会继续。')
     }
   }
   function showJob(result){
-    const follow=!live.length||log.scrollHeight-log.scrollTop-log.clientHeight<70
+    const follow=!history.length&&!live.length||log.scrollHeight-log.scrollTop-log.clientHeight<70
+    const leavingWait=waiting()&&!result.deferred
+    if(leavingWait){stopConfirm=false;confirmTurn=''}
     const linked=result.key&&result.key!==job?.key
     if(active()&&result.status!=='running'){
       saveDraft()
@@ -683,10 +749,11 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
     show('stopWeb',running&&!job.stopping)
     show('studioSave',!running)
     if(!running)stopConfirm=false
-    $('stopWeb').textContent=stopConfirm?'确认停止本轮':'停止本轮'
+    stopLabel()
     const scope=job.provider==='codex'&&engine()?.interactive?'会话累计 ':''
     const cost=job.tokens==null?'':' · '+scope+compact(job.tokens)+' Token'
-    const status=job.stopping&&running?'正在停止…':running?job.phase||'正在处理':STATES[job.status]
+    const status=job.stopping&&running?(waiting()?'正在撤销排队…':'正在停止…'):
+      waiting()?'等待原对话本轮结束':running?job.phase||'正在处理':STATES[job.status]
     $('runState').textContent=(job.round>1?'第 '+job.round+' 轮 · ':'')+status+cost
     $('runState').title=running?'关闭窗口后任务仍会继续':''
     $('studioRunLine').dataset.status=job.status
@@ -695,6 +762,13 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
     if(job.messages){
       live=job.messages
       drawMessages('liveText',live)
+    }
+    // Dispatch may start before the client acknowledges its first message.
+    // Pick up the original reply once it is safe to split history from live output.
+    if(waiting()||running&&job.parentKey&&task&&!live.length)catchUpJob=job.id
+    if(catchUpJob===job.id&&!waiting()&&task&&live.length){
+      catchUpJob=''
+      loadPrior(generation,true)
     }
     if(follow)bottom()
     else if(log.scrollHeight-log.scrollTop-log.clientHeight>140)show('jumpLatest',true)
@@ -706,9 +780,10 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
   async function poll(gen,revision){
     if(!current(gen)||!job)return
     if(document.hidden){schedule(gen,3000);return}
+    const id=job.id
     try{
-      const result=await api('output',{id:job.id,nonce:caps.nonce,revision})
-      if(!current(gen))return
+      const result=await api('output',{id,nonce:caps.nonce,revision})
+      if(!current(gen)||job?.id!==id)return
       if(!revision)note('historyNote','')
       if(result.revision>job.revision||!revision)showJob(result)
       if(active())schedule(gen)
@@ -724,6 +799,13 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
     if(!current(gen))return
     const found=taskByKey(job.key)
     task=found||null
+    if(catchUpJob===job.id&&job.status==='paused'&&!job.pendingCount&&!live.length&&task?.status==='running'&&
+       !snapshot().runs?.some(r=>r.id===job.id&&r.status==='running')){
+      const message=job.error||'已取消排队，原任务继续。'
+      await conversation(task)
+      toast(message)
+      return
+    }
     header()
     exportLabel()
     show('runHistory',!!task)
@@ -833,13 +915,16 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
   }
   async function submit(){
     if(sending||form.hidden||!caps||$('submitPrompt').disabled||lockReason()||changedTurn())return
-    if(turnInput())return supplement(readOptions())
-    if(active())return
+    const alternate=asking()?'ask':turnInput()&&control.origin==='deferred'?'defer':''
+    if(turnInput()&&!alternate)return supplement(readOptions())
+    if(active()&&alternate!=='ask')return
     const gen=generation
     const prompt=input.value
     const options={provider,project,...readOptions()}
     const images=pictures.current()
-    const requestBody={...options,key:task?.key||'',prompt,...pictures.payload()}
+    const requestBody=alternate?
+      {...options,key:originalKey(),prompt,mode:alternate,turn:control.turn}:
+      {...options,key:task?.key||'',prompt,...pictures.payload()}
     const signature=JSON.stringify(requestBody)
     // Capture the exact submitted draft before the network request. Preserve
     // its request id across close/reopen if delivery is uncertain.
@@ -865,6 +950,19 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
       input.value=''
       draftContext=null
       sending=false
+      if(alternate==='ask'){
+        // Discard the old view, including in-flight history and output requests.
+        // Its job and any pending messages stay on the server.
+        const settings=caps
+        const next=open('job')
+        caps=settings;provider=sent.provider;project=sent.project
+        show('studioRecords',true)
+        showJob(sent)
+        header()
+        if(active()){refresh();schedule(next,500)}
+        else await afterTurn(next)
+        return
+      }
       if(live.length){
         drawMessages('olderText',[...history,...live])
         history=[...history,...live];live=[]
@@ -882,6 +980,10 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
         trouble(e)
         sending=false
         updateButton()
+        if(alternate&&e.status===409){
+          refresh()
+          if(!job)connect(gen)
+        }
         if(e.status===403&&await detect(gen,true)&&current(gen)&&draftKey()===target){
           saveDraft()
           setup()
@@ -892,15 +994,20 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
       if(current(gen))for(const b of dialog.querySelectorAll('[data-engine]'))b.disabled=false
     }
   }
+  function stopLabel(){
+    $('stopWeb').textContent=waiting()?(stopConfirm?'确认撤销排队':'撤销排队'):
+      stopConfirm?'确认停止本轮':'停止本轮'
+    $('stopWeb').title=waiting()?'只撤销等待发送的补充，原任务继续':'停止网页启动的这一轮任务'
+  }
   async function stop(){
     if(!active())return
     const gen=generation
     if(!stopConfirm){
       stopConfirm=true
       confirmTurn=control?.turn
-      $('stopWeb').textContent='确认停止本轮'
+      stopLabel()
       clearTimeout(loadTimer)
-      loadTimer=setTimeout(()=>{stopConfirm=false;$('stopWeb').textContent='停止本轮'},4600)
+      loadTimer=setTimeout(()=>{stopConfirm=false;stopLabel()},4600)
       return
     }
     stopConfirm=false
@@ -927,7 +1034,7 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
     saveDraft();project=e.target.value;setProject();restoreDraft()
   })
   for(const id of ['runModel','runAccess','runSpeed','runEffort'])$(id).addEventListener('change',()=>{
-    const editingQueue=action()==='enqueue'&&$('draftWarning').hidden
+    const editingQueue=['enqueue','ask'].includes(action())&&$('draftWarning').hidden
     if(id==='runModel')setModel()
     if(editingQueue)saveDraft(true)
     updateButton()
@@ -940,6 +1047,7 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
     const d=b.dataset
     if(b.id==='studioClose')dialog.close()
     else if(b.id==='jumpLatest')bottom()
+    else if(b.id==='copyQuestionDraft'&&questionDraft())copy(questionDraft())
     else if(d.timing)chooseTiming(d.timing)
     else if(b.id==='keepDraft'){saveDraft(true);updateButton();input.focus()}
     else if(b.id==='studioNew')compose(mode==='recent'?'':project)
@@ -947,6 +1055,18 @@ export function createStudio({api,toast,copy,getSnapshot,refresh}){
     else if(b.id==='studioSave')saveAll()
     else if(b.id==='earlier')readPage(true)
     else if(b.id==='stopWeb')stop()
+    else if(d.viewQuestion){
+      const selected=taskByKey(d.viewQuestion)
+      if(webQuestion(selected)&&selected.parent===originalKey()&&!selected.archived)conversation(selected)
+    }
+    else if(b.id==='returnOriginal'&&questionFor()){
+      const gen=generation,key=questionFor()
+      if(!taskByKey(key))await refresh()
+      if(!current(gen))return
+      const original=taskByKey(key)
+      if(original)conversation(original)
+      else toast('暂时找不到原对话，请刷新任务列表。')
+    }
     else if(b.id==='runHistory'&&task)conversation(task)
     else if(d.copyLine!=null)copy(copyMap.get(b.closest('article')))
     else if(d.copyCode!=null)copy(b.nextElementSibling.querySelector('code').textContent)

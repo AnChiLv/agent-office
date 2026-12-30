@@ -2,11 +2,13 @@
   "name": "agent-office",
   "private": true,
   "type": "module",
-  "version": "2.2.0",
+  "version": "2.3.0",
   "scripts": {
     "start": "python3 -m server.app",
     "test": "python3 -m unittest discover -s tests && node --test tests/*.test.js",
-    "check:ui": "node tests/ui.mjs && node tests/studio.mjs && node tests/live.mjs && node tests/home.mjs",
+    "check:ui": "node tests/ui.mjs && node tests/studio.mjs && node tests/live.mjs && node tests/home.mjs && node tests/deferred.mjs && node tests/figures.mjs",
+    "check:figures": "node tests/figures.mjs",
+    "check:deferred": "node tests/deferred.mjs",
     "check:home": "node tests/home.mjs",
     "check:live": "node tests/live.mjs",
     "check:studio": "node tests/studio.mjs"

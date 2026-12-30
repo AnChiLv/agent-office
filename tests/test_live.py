@@ -407,6 +407,12 @@ class LiveTests(unittest.TestCase):
             self.assertEqual(request(name, dict(ok, path="/outside")), 400)
         self.assertEqual(request("attach", dict(ok, key="codex-" + "1" * 24)), 409)
         self.assertEqual(request("references", dict(ok, project="Demo", folder="", query="")), 200)
+        ticket = {"id": uid()}
+        self.assertEqual(request("figure", ticket, owner=False), 403)
+        self.assertEqual(request("figure", ticket, source=None), 403)
+        self.assertEqual(request("figure", ticket, source="https://unrelated.invalid"), 403)
+        self.assertEqual(request("figure", {**ticket, "path": "image.png"}), 400)
+        self.assertEqual(request("figure", ticket), 404)
 
     def test_inline_images_only_on_supported_models_never_returned_in_json(self):
         import base64

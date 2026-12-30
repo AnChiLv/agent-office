@@ -174,6 +174,8 @@ export function details(t,data,expandedReply=false,work=null) {
   const owned=data.runs?.find(r=>r.status==='running'&&r.key===t.key)
   const canContinue=data.canCompose&&!t.parent&&!t.archived&&t.branchKind==='main'
   const chatLabel=!data.turnTools&&t.status==='running'?'查看完整对话':owned?.needsInput?'回答问题并继续任务':
+    t.webQuestion&&t.parent&&!t.archived?'查看对话与继续提问':
+    owned?.deferred?'查看补充与提问':
     owned?(t.provider==='codex'?'查看对话与引导任务':'查看对话与排队'):
     !canContinue?'查看完整对话':t.status==='running'?(t.provider==='codex'?'查看对话与引导任务':'查看完整对话'):'完整对话与继续任务'
   const parent=t.parent&&(data.map.get(t.parent)||data.map.get(t.root))

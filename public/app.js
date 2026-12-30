@@ -3,7 +3,7 @@ import {html,icon,legend,paintFaces,taskTable,pager,option,moreMenu,
         settingsDialog,details,editForm,usagePage,openFallback} from './view.js'
 import {Worklist} from './worklist.js'
 import {createOffice} from './office.js'
-import {formatReply} from './reading.js'
+import {renderReply} from './reading.js'
 import {createStudio} from './studio.js'
 import {applyLayout,preferences,fallbackKey} from './home-layout.js'
 import {createHomeEditor} from './home-editor.js'
@@ -470,7 +470,7 @@ async function readReply(){
     toggle.setAttribute('aria-expanded','true')
     toggle.innerHTML=icon('file-text')+'收起最近回复'+icon('chevron-up')
     current.innerHTML='<div class="reply-head"><span id="replyLabel">最近一条可见回复</span><button hidden id="replyChange" data-action="latest" class="subtle-link">'+icon('refresh-cw')+'查看新进展</button><button data-action="copyReply" class="subtle-link">'+icon('copy')+'复制原文</button></div><article class="reading"></article>'
-    current.querySelector('article').innerHTML=formatReply(curReply)
+    renderReply(current.querySelector('article'),curReply,result.figures,api)
     current.hidden=false
     markNewProgress()
   }catch(e){toast(e.message)}finally{button.disabled=false}

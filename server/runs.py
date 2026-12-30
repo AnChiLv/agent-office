@@ -13,10 +13,11 @@ import tempfile
 import threading
 import time
 
-from . import engines, home_layout, workspaces
+from . import deferred, engines, home_layout, workspaces
 from .controls import (RUN_ID, Conflict, Uncertain, Outbox, Receipts, check_action, check_images, prompt_text, stamp,
                        CHOICES as TURN_OPTIONS)
 from .events import Transcript, lines, error_detail
+from .figures import Figures
 from .library import plain
 
 LOG = logging.getLogger("agent-office")
@@ -60,6 +61,16 @@ class Job:
         self.writer = None
         self.dispatch = None
         self.delivery_unknown = False
+        self.deferred = self.was_deferred = False
+        self.wake = threading.Event()
+        self.anchor = self.fork_from = self.question_for = ""
+        self.session_lock = None
+
+    def release_locks(self):
+        self.release_idle_writer()
+        if self.session_lock is not None:
+            os.close(self.session_lock)
+            self.session_lock = None
 
     def begin_dispatch(self, entry):
         """Keep the queue head in place until the client accepts this turn."""
@@ -103,6 +114,8 @@ class Job:
         self.writer = None
 
     def accepting(self):
+        if self.deferred:
+            return self.status == "running" and not self.stopping and bool(self.outbox.entries)
         return (self.status == "running" and self.dispatch is None and self.process is not None
                 and not self.stopping and not self.transcript.failed
                 and not self.transcript.finished and not (self.client and self.client.terminal))
@@ -116,15 +129,17 @@ class Job:
                           partial=t.partial, pendingCount=len(self.outbox.entries), round=self.round,
                           heldCount=sum(bool(v.get("held")) for v in self.outbox.entries),
                           checkDelivery=any(v.get("delivery") == "verify" for v in self.outbox.entries),
-                          phase=self.phase, needsInput=bool(self.question))
+                          phase=self.phase, needsInput=bool(self.question),
+                          deferred=self.deferred, questionFor=self.question_for)
             if revision is not None and revision != self.revision:
                 result["messages"] = t.export()
                 ready = self.accepting() and (not self.client or self.client.ready)
                 result["control"] = dict(
                     subject=self.id, turn=self.turn, origin="web",
                     canSteer=bool(ready and self.client and not self.question),
-                    canQueue=bool(ready and t.session_id),
-                    canGuide=bool(ready and self.client and t.session_id and not self.question
+                    canQueue=bool(ready and t.session_id and not self.question_for),
+                    canAsk=bool(ready and self.deferred),
+                    canGuide=bool(ready and self.client and t.session_id and not self.question and not self.question_for
                                   and not any(r.get("delivery") == "guiding" for r in self.outbox.entries)),
                     pending=self.outbox.public(), images=self.supports_images,
                     question=self.question, plan=self.plan, files=sorted(self.files), changeCount=len(self.changes))
@@ -151,6 +166,11 @@ class Job:
     def stop(self):
         with self.lock:
             if self.status != "running" or self.stopping:
+                return
+            if self.deferred:
+                self.stopping = True
+                self.wake.set()
+                self.revision += 1
                 return
             sent = self.client and self.client.interrupt()
             self.stopping = True
@@ -183,6 +203,7 @@ class RunHub:
             self.bad_config = True
             self.spaces = {}
             LOG.warning("Invalid workspace configuration; task input is disabled.")
+        self.figures = Figures(library, self.spaces)
 
     def snapshot(self, snapshot):
         with self.lock:
@@ -212,7 +233,9 @@ class RunHub:
         snapshot = self.library.snapshot(force=True)
         t = next((t for t in snapshot["tasks"] if t["key"] == key), None)
         provider = options["provider"]
-        if (not t or t["branchKind"] != "main" or t["parent"] or t["archived"]
+        question = bool(t and t.get("webQuestion") and t["parent"] and provider == "codex"
+                        and t["branchKind"] == "question" and options["access"] == "read-only")
+        if (not t or (not question and (t["branchKind"] != "main" or t["parent"])) or t["archived"]
                 or t["project"] != options["project"] or t["provider"] != provider
                 or t["source"] != engines.SOURCES[provider] or not engines.UUID.fullmatch(t["id"])):
             raise ValueError("只能继续同一项目、同一客户端的未归档主会话")
@@ -228,10 +251,15 @@ class RunHub:
 
     def submit(self, body):
         required = {"id", "nonce", "key", "prompt", *CHOICES}
+        mode = body.get("mode")
+        if mode in ("defer", "ask"):
+            required.update(("mode", "turn"))
         if set(body) - {"images"} != required or not all(type(v) is str for k, v in body.items() if k != "images"):
             raise ValueError("提交内容不完整或包含未知参数")
         self.check(body["nonce"])
         images = check_images(body.get("images", []))
+        if mode and images:
+            raise ValueError("补到原对话和单独提问暂时只支持文字")
         signature = stamp(body)
         run_id = body["id"]
         if not RUN_ID.fullmatch(run_id):
@@ -255,7 +283,21 @@ class RunHub:
         if not engine:
             raise ValueError("请选择可用的客户端")
         key = body["key"]
-        resume = self._resume(key, options, directory)
+        question_for = ""
+        if mode:
+            source, proof = deferred.target(self, body, directory, engine)
+            if mode == "ask":
+                question_for, key, resume = key, "", ""
+            else:
+                resume = source["id"]
+        else:
+            resume = self._resume(key, options, directory)
+            if resume:
+                original = self.library.detail(key)[0]
+                if original.get("webQuestion"):
+                    if not engine.get("interactive") or options["access"] != "read-only":
+                        raise ValueError("请以只读方式继续提问")
+                    question_for = original["parent"]
         cmd, data = engines.command(self.library.home, directory, engine, options, prompt, resume, images)
         with self.lock:
             if self.closed:
@@ -274,21 +316,36 @@ class RunHub:
                 old = next((k for k, j in self.jobs.items() if j.reclaimable()), None)
                 if old is None:
                     raise Conflict("最近网页任务已满，请先处理暂停的待发送消息。")
-            job = Job(run_id, options, key, prompt)
+            job = Job(run_id, options, key, None if mode == "defer" else prompt)
+            job.question_for = question_for
             job.submission = signature
             job.supports_images = self._images(engine, options)
             if images and job.transcript.messages:
                 job.transcript.messages[-1]["imageCount"] = len(images)
             job.transcript.session_id = resume
-            job.worker = threading.Thread(target=self._worker, args=(job, workspace, cmd, data), daemon=True)
-            self._reserve_writer(job, options)
+            if mode == "defer":
+                job.title = "待补充 · " + plain(source["title"], 48)
+                job.deferred = job.was_deferred = True
+                job.phase = "等待原对话本轮结束"
+                job.turn = proof.token
+                job.outbox.apply(dict(action="enqueue", id=run_id, prompt=prompt), options)
+                job.worker = threading.Thread(target=deferred.wait, args=(self, job, workspace, source, proof),
+                                              daemon=True)
+            else:
+                if mode == "ask":
+                    job.fork_from = source["id"]
+                job.worker = threading.Thread(target=self._worker, args=(job, workspace, cmd, data), daemon=True)
+            if resume and options["provider"] == "codex":
+                deferred.reserve(self, job)
             self.jobs[run_id] = job
             try:
+                if not job.deferred:
+                    self._reserve_writer(job, options)
                 job.worker.start()
-            except RuntimeError:
+            except (RuntimeError, Conflict):
                 self.jobs.pop(run_id)
                 job.status = "error"
-                job.release_idle_writer()
+                job.release_locks()
                 raise
             if old:
                 self.jobs.pop(old)
@@ -317,7 +374,7 @@ class RunHub:
             job = self.jobs[run_id]
         if stop:
             with job.lock:
-                if (turn is not None or job.round > 1) and turn != job.turn:
+                if (turn is not None or job.round > 1 or job.was_deferred) and turn != job.turn:
                     raise Conflict("轮次已变化，未停止。请核对最新回复。")
                 job.stop()
         return job.info(revision)
@@ -389,6 +446,8 @@ class RunHub:
         def validate():
             if self.closed or job.turn != body["turn"]:
                 raise Conflict("轮次已更改，未发送。请核对最新对话。")
+            if job.question_for and action not in ("steer", "answer"):
+                raise Conflict("追问仅支持只读对话。")
             paused_edit = action == "replace" and job.status != "running" and job.outbox.held(body["ref"])
             if action != "remove" and not paused_edit and not job.accepting():
                 raise Conflict("本轮已结束或正在停止，内容未发送。")
@@ -443,12 +502,14 @@ class RunHub:
             self._prepare_next(opts, body["prompt"], sid)
         with self.lock, job.lock:
             validate()
-            if action == "enqueue":
+            if action == "enqueue" and not job.deferred:
                 self._reserve_writer(job, opts)
             try:
                 result = job.outbox.apply(body, opts)
             finally:
                 job.release_idle_writer()
+            if job.deferred and not job.outbox.entries:
+                job.wake.set()
             job.revision += 1
             return result
 
@@ -476,7 +537,7 @@ class RunHub:
                 job.process = child
                 if interactive:
                     from .codex_live import LiveClient
-                    job.client = LiveClient(job, child, data)
+                    job.client = LiveClient(job, child, data, self.library)
                 elif job.dispatch is not None:
                     # A noninteractive process has stdin now. Only a matching
                     # client session event acknowledges that it started.
@@ -603,7 +664,7 @@ class RunHub:
                     continue
             with job.lock:
                 job.status = "paused" if job.stopping else status
-                job.release_idle_writer()
+                job.release_locks()
                 job.phase = ""
                 job.end = int(time.time())
                 job.revision += 1

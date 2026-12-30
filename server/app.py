@@ -177,10 +177,12 @@ class Handler(BaseHTTPRequestHandler):
         actions = ("/api/send", "/api/output", "/api/stop", "/api/interact", "/api/attach", "/api/changes",
                    "/api/references")
         if self.command != "POST" or path not in ("/api/detail", "/api/open", "/api/edit", "/api/history",
-                                                  "/api/home-layout", *actions):
+                                                  "/api/home-layout", "/api/figure", *actions):
             return self._error(404, "找不到此接口")
         if path == "/api/home-layout" and (not origin or not self._local_account()):
             return self._error(403, "只允许本机当前账户布置首页")
+        if path == "/api/figure" and (not hub.spaces or not origin or not self._local_account()):
+            return self._error(403, "仅当前账户可查看项目配图")
         if path in actions and (not hub.spaces or not origin or not self._local_account()):
             return self._error(403, "请在当前账户的本机网页中操作")
         if self.headers.get_content_type() != "application/json" or self.headers.get("Transfer-Encoding"):
@@ -189,6 +191,13 @@ class Handler(BaseHTTPRequestHandler):
         if n < 2 or n > (MAX_REQUEST if path in ("/api/send", "/api/interact") else 8192):
             return self._error(413, "请求长度有误")
         body = json.loads(self.rfile.read(n))
+        if path == "/api/figure":
+            if not isinstance(body, dict) or set(body) != {"id"}:
+                return self._error(400, "只接受当前回复的图片编号")
+            try:
+                return self._json(200, hub.figures.read(body["id"]))
+            except ValueError:
+                return self._error(404, "图片已变化或无法预览")
         if path == "/api/home-layout":
             try:
                 return self._json(200, home_layout.save(library, body))
@@ -220,7 +229,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self._error(400, "包含未知参数")
                 output = hub.get(body.get("id"), body.get("revision", 0),
                                  stop=path == "/api/stop", turn=body.get("turn"))
-                return self._json(200, output)
+                return self._json(200, hub.figures.annotate(output))
             except PermissionError:
                 return self._error(403, "页面已失效，请重新打开任务窗口")
             except Conflict as exc:
@@ -240,9 +249,11 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/history":
                 if not set(body) <= {"cursor", "limit"}:
                     return self._error(400, "只接受会话编号和分页位置")
-                result = history(library.home, task, **body)
+                result = hub.figures.annotate(history(library.home, task, **body), key)
             elif path == "/api/detail":
                 result = {"task": task, "reply": reply}
+                if figures := hub.figures.describe(key, reply):
+                    result["figures"] = figures
             else:
                 result = ide.open_report(library.home, library.state_dir, task, reply)
         self._json(200, hub.snapshot(result) if path == "/api/edit" else result)

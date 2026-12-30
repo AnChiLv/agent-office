@@ -130,7 +130,29 @@ class Library:
         self._origins_file = state_dir / "origins.json"
         self._origins_ok = True
         self._origins_version = None
+        self._questions_file = state_dir / "questions.json"
         self._read_origins()
+
+    def _read_questions(self):
+        """Only the opaque keys of intentionally created read-only forks."""
+        try:
+            data = json.loads(self._questions_file.read_text("utf8"))
+        except FileNotFoundError:
+            return {}
+        if not isinstance(data, dict) or not all(
+                isinstance(v, str) and k != v and re.fullmatch("codex-[a-f0-9]{24}", k)
+                and re.fullmatch("codex-[a-f0-9]{24}", v) for k, v in data.items()):
+            raise ValueError("追问记录不可用")
+        return data
+
+    def remember_question(self, key, parent):
+        with self.lock, self._metadata_edit():
+            links = self._read_questions()
+            if key == parent or key in links or parent in links:
+                raise ValueError("无法确认这条追问的原会话")
+            links[key] = parent
+            atomic_write(self._questions_file, json.dumps(links))
+            self.invalidate()
 
     @contextmanager
     def _metadata_edit(self):
@@ -248,6 +270,16 @@ class Library:
                     project = names.setdefault(canonical_project(project), project)
                 task["project"] = project
                 index[key] = (task, reply)
+        try:
+            links = self._read_questions()
+        except (ValueError, OSError, RecursionError):
+            links = {}
+            log.warning("Question history links unavailable")
+        for key, parent in links.items():
+            if key in index:
+                child = index[key][0]
+                if not child["parent"] and child["branchKind"] == "main":
+                    child.update(branchKind="question", parent=parent, webQuestion=True)
         # Resolve the entire ancestor chain, including missing parents and malformed cycles.
         for key, (task, _) in index.items():
             seen = {key}

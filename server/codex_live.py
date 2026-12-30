@@ -19,7 +19,7 @@ from .events import error_detail, LIVE_CHARS, lines
 from .library import plain, safe_number
 from .public_text import clean_text, visible
 
-CLIENT = {"clientInfo": {"name": "agent_office", "title": "Agent Office", "version": "2.2.0"},
+CLIENT = {"clientInfo": {"name": "agent_office", "title": "Agent Office", "version": "2.3.0"},
           "capabilities": {"experimentalApi": True}}
 
 STAGES = {
@@ -81,8 +81,9 @@ def approved(reply, setup):
 
 
 class LiveClient:
-    def __init__(self, job, child, launch):
+    def __init__(self, job, child, launch, library=None):
         self.job = job
+        self.library = library
         self.t = job.transcript
         self.child = child
         self.setup, self.turn = launch
@@ -188,7 +189,7 @@ class LiveClient:
                 self.job.phase = "已收到补充，继续处理"
             done.set()
             return
-        if rid not in ("hello", "profile", "thread", "turn"):
+        if rid not in ("hello", "profile", "thread", "turn", "before_resume", "latest", "queue"):
             return
         if "error" in event:
             if rid == "turn":
@@ -214,9 +215,30 @@ class LiveClient:
                 self.t.failed = self.terminal = True
                 return
             self.setup["config"]["mcp_servers"] = {name: {"enabled": False} for name in servers}
-            self.send("thread/resume" if self.setup.get("threadId") else "thread/start", self.setup, "thread")
+            if self.job.fork_from:
+                if self.setup["sandbox"] != "read-only":
+                    raise ValueError("a question must be read-only")
+                self.setup.update(threadId=self.job.fork_from, excludeTurns=True,
+                                  developerInstructions="这是独立的只读追问。原任务由另一进程执行，请仅回答用户当前问题，"
+                                                        "不要接手原任务、改动文件或启动后台工作。用通俗中文先说结论。")
+                self.send("thread/fork", self.setup, "thread")
+            elif self.job.anchor:
+                self.send("thread/queue/list", dict(threadId=self.setup["threadId"], limit=1), "before_resume")
+            else:
+                self.send("thread/resume" if self.setup.get("threadId") else "thread/start", self.setup, "thread")
+        elif rid in ("before_resume", "queue"):
+            if result.get("data") != [] or result.get("nextCursor") is not None:
+                self.t.problem = "原客户端已有待发送的消息，请先核对队列。"
+                self.t.failed = self.terminal = True
+                return
+            if rid == "before_resume":
+                self.send("thread/resume", self.setup, "thread")
+            else:
+                self.job.anchor = ""
+                self._start()
         elif rid == "thread":
-            sid = (result.get("thread") or {}).get("id")
+            thread = result.get("thread") or {}
+            sid = thread.get("id")
             if not isinstance(sid, str) or not UUID.fullmatch(sid) or not approved(result, self.setup):
                 self.t.problem = "客户端返回的工作区或权限与选择不一致，已在发送任务前终止。"
                 self.t.failed = self.terminal = True
@@ -225,14 +247,32 @@ class LiveClient:
                 self.t.problem = "所选模型不可用，没有自动切换模型。"
                 self.t.failed = self.terminal = True
                 return
-            self.t.identify(sid)
+            if self.job.fork_from:
+                if sid == self.job.fork_from or thread.get("forkedFromId") != self.job.fork_from:
+                    self.t.problem = "未能确认追问的来源，问题尚未发送。"
+                    self.t.failed = self.terminal = True
+                    return
+                self.t.identify(sid)
+                self.library.remember_question(self.t.task, self.job.question_for)
+            else:
+                self.t.identify(sid)
             self.thread_id = sid
-            self.job.phase = "正在启动本轮"
-            if self.job.dispatch is not None:
-                self.job.delivery_unknown = True
-            self.send("turn/start", dict(**self.turn, threadId=sid,
-                      clientUserMessageId=client_id(self.job.turn)), "turn")
-            self.turn = {}
+            if self.job.anchor:
+                if (thread.get("status") or {}).get("type") != "idle":
+                    self.t.problem = "原会话仍在使用，已暂停排队。"
+                    self.t.failed = self.terminal = True
+                    return
+                self.send("thread/turns/list", dict(threadId=sid, limit=1, itemsView="notLoaded"), "latest")
+            else:
+                self._start()
+        elif rid == "latest":
+            turns = result.get("data")
+            if (not turns or turns[0].get("id") != self.job.anchor
+                    or turns[0].get("status") != "completed" or turns[0].get("error")):
+                self.t.problem = "原对话已有变化，补充尚未发送。"
+                self.t.failed = self.terminal = True
+                return
+            self.send("thread/queue/list", dict(threadId=self.thread_id, limit=1), "queue")
         else:
             turn = result.get("turn") or {}
             tid = turn.get("id")
@@ -241,6 +281,14 @@ class LiveClient:
             self.turn_id = tid
             self.job.confirm_dispatch()
             self.job.phase = "正在处理"
+
+    def _start(self):
+        self.job.phase = "正在启动本轮"
+        if self.job.dispatch is not None:
+            self.job.delivery_unknown = True
+        self.send("turn/start", dict(**self.turn, threadId=self.thread_id,
+                  clientUserMessageId=client_id(self.job.turn)), "turn")
+        self.turn = {}
 
     def _request(self, item, method, params):
         rid = item["id"]

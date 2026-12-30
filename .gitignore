@@ -25,4 +25,7 @@ playwright-report/
 /workspaces.json
 /home-layout.json
 /origins.json
+/questions.json
+/next-*.lock
+/writer-*.lock
 /ide.window
